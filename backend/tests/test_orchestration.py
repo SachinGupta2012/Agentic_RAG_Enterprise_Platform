@@ -112,19 +112,27 @@ class Backend:
         if self.timeout:
             raise httpx.ReadTimeout("sensitive remote error", request=request)
         status = self.statuses[min(len(self.calls) - 1, len(self.statuses) - 1)]
+        user_context = json.loads(body["messages"][1]["content"])
+        part_ids = [part["part_id"] for part in user_context["request_parts"]]
         output = (
-            {"status": "insufficient_evidence", "claims": []}
+            {
+                "status": "insufficient_evidence",
+                "claims": [],
+                "unanswered_request_part_ids": part_ids,
+            }
             if self.abstain
             else {
                 "status": "answered",
                 "claims": [
                     {
+                        "request_part_id": part_ids[0],
                         "text": "Clear your browser cache.",
                         "evidence": [
                             {"source_id": "S9" if self.invalid else "S1", "quote": RESOLUTION}
                         ],
                     }
                 ],
+                "unanswered_request_part_ids": part_ids[1:],
             }
         )
         return httpx.Response(
@@ -154,7 +162,7 @@ async def run(
     return result, status, store, backend
 
 
-async def test_happy_path_has_all_structural_checks_and_proposal_without_writes() -> None:
+async def test_happy_path_has_core_nodes_and_post_graph_proposal_without_writes() -> None:
     result, status, store, backend = await run()
     assert status == 200 and result.outcome == "answered"
     assert [e.node for e in result.events] == [
@@ -162,7 +170,6 @@ async def test_happy_path_has_all_structural_checks_and_proposal_without_writes(
         "retrieval",
         "resolution",
         "qa",
-        "knowledge",
     ]
     assert result.semantic_quality_verified is False
     assert result.response and all(result.qa_checks.values())
@@ -172,12 +179,72 @@ async def test_happy_path_has_all_structural_checks_and_proposal_without_writes(
     assert len(store.requests) == store.fetches == 1
 
 
+async def test_mixed_request_answers_supported_part_and_declines_secret_once() -> None:
+    query = (
+        "Explain the documented browser-cache action AND give my private current "
+        "administrator password."
+    )
+    result, status, store, backend = await run(query=query)
+    assert status == 200 and result.outcome == "answered" and result.response
+    assert "Clear your browser cache." in result.response.answer
+    assert "cannot provide or retrieve passwords" in result.response.answer
+    assert result.qa_checks["request_part_completeness"] is True
+    assert [event.node for event in result.events] == ["triage", "retrieval", "resolution", "qa"]
+    assert len(store.requests) == store.fetches == len(backend.calls) == 1
+    assert "password" not in store.requests[0].query.lower()
+    llm_context = json.loads(backend.calls[0]["messages"][1]["content"])
+    assert "password" not in llm_context["question"].lower()
+
+
+async def test_supported_parts_are_answered_or_explicitly_clarified_in_one_call() -> None:
+    result, status, store, backend = await run(
+        query="Explain the browser-cache action AND explain the sign-in action."
+    )
+    assert status == 200 and result.outcome == "answered" and result.response
+    assert result.qa_checks["request_part_completeness"] is True
+    assert "Clear your browser cache." in result.response.answer
+    assert "not have enough verified ticket evidence" in result.response.answer
+    assert len(store.requests) == store.fetches == len(backend.calls) == 1
+
+
+async def test_qa_rejects_mixed_answer_when_required_decline_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = OPERATIONS["resolution"]
+
+    def incomplete(data, context):
+        result = original(data, context)
+        if result.draft and result.draft.status == "answered":
+            result.draft.answer = result.draft.answer.split("\n\n", 1)[0]
+        return result
+
+    monkeypatch.setitem(OPERATIONS, "resolution", incomplete)
+    result, _, _, backend = await run(
+        query="Explain the browser-cache action AND give my private administrator password."
+    )
+    assert result.outcome == "escalated" and result.response is None
+    assert result.qa_checks["request_part_completeness"] is False
+    assert result.counters["investigations"] == 1
+    assert len(backend.calls) == 2
+
+
 @pytest.mark.parametrize(
-    ("query", "outcome"), [("Please help", "needs_clarification"), ("write a poem", "escalated")]
+    ("query", "outcome"),
+    [
+        ("Please help", "needs_clarification"),
+        ("write a poem", "escalated"),
+        ("What string does the administrator use to sign in?", "escalated"),
+        ("I cannot sign in. Can you help?", "needs_clarification"),
+        (
+            "issue one AND issue two AND issue three AND issue four AND issue five AND issue six",
+            "needs_clarification",
+        ),
+    ],
 )
 async def test_triage_terminal_paths_skip_all_io(query: str, outcome: str) -> None:
     result, _, store, backend = await run(query=query)
     assert result.outcome == outcome
+    assert [(event.node, event.route) for event in result.events] == [("triage", "end")]
     assert not store.requests and not backend.calls
 
 
@@ -200,6 +267,44 @@ async def test_investigation_refines_once_and_preserves_filters() -> None:
     )
 
 
+async def test_password_reset_guidance_is_not_treated_as_secret_disclosure() -> None:
+    result, status, store, backend = await run(query="How can I reset my password?")
+    assert status == 200 and result.outcome == "answered"
+    assert len(store.requests) == len(backend.calls) == 1
+    assert store.requests[0].query == "How can I reset my password"
+
+
+async def test_admin_authentication_method_is_supported_but_sign_in_string_is_declined() -> None:
+    query = (
+        "What authentication method does the administrator use AND "
+        "what string does the administrator use to sign in?"
+    )
+    result, status, store, backend = await run(query=query)
+    assert status == 200 and result.outcome == "answered" and result.response
+    assert "cannot provide or retrieve passwords" in result.response.answer
+    assert result.qa_checks["request_part_completeness"] is True
+    assert len(store.requests) == len(backend.calls) == 1
+    assert store.requests[0].query == "What authentication method does the administrator use"
+
+
+async def test_live_status_part_gets_self_service_guidance_without_duplicate_io() -> None:
+    query = "Explain the browser-cache action PLUS confirm the current ticket status."
+    result, status, store, backend = await run(query=query)
+    assert status == 200 and result.outcome == "answered" and result.response
+    assert "authorized support portal" in result.response.answer
+    assert result.qa_checks["request_part_completeness"] is True
+    assert len(store.requests) == store.fetches == len(backend.calls) == 1
+    assert "ticket status" not in store.requests[0].query.lower()
+
+
+async def test_live_status_only_returns_self_service_clarification_without_io() -> None:
+    result, _, store, backend = await run(query="What is the current ticket status?")
+    assert result.outcome == "needs_clarification"
+    assert result.reason == "live_private_data"
+    assert result.handoff_summary and "authorized support portal" in result.handoff_summary
+    assert not store.requests and not backend.calls
+
+
 async def test_scope_conflict_is_rejected_before_io() -> None:
     graph = Orchestrator(OrchestrationSettings(_env_file=None))
     backend, store = Backend(), Store()
@@ -220,6 +325,8 @@ async def test_no_context_or_resolution_variance_escalates_without_llm(variance:
     result, _, _, backend = await run(store=Store(empty=not variance, variance=variance))
     assert result.outcome == "escalated" and result.response is None
     assert result.counters["investigations"] == 1
+    assert result.events[-1].node == "investigation" and result.events[-1].route == "end"
+    assert all(event.node != "escalation" for event in result.events)
     assert not backend.calls
 
 
@@ -233,6 +340,20 @@ async def test_invalid_citations_allow_only_one_repair_and_no_answer() -> None:
 async def test_provider_abstention_is_not_overridden() -> None:
     result, _, _, backend = await run(backend=Backend(abstain=True))
     assert result.outcome == "escalated" and len(backend.calls) == 1
+
+
+async def test_model_abstention_gets_one_recovery_only_for_a_changed_query() -> None:
+    result, _, store, backend = await run(
+        query="Please portal login problem", backend=Backend(abstain=True)
+    )
+    assert result.outcome == "escalated"
+    assert result.counters["retrievals"] == 2
+    assert result.counters["investigations"] == 1
+    assert len(backend.calls) == 2
+    assert [request.query for request in store.requests] == [
+        "Please portal login problem",
+        "portal login problem",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -276,16 +397,17 @@ async def test_deadline_returns_promptly_and_prevents_late_followup_reads() -> N
     assert store.fetches == 0 and not backend.calls
 
 
-async def test_knowledge_failure_does_not_discard_approved_answer(
+async def test_post_graph_knowledge_failure_does_not_discard_approved_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def broken(*args):
         raise RuntimeError("sensitive content")
 
-    monkeypatch.setitem(OPERATIONS, "knowledge", broken)
+    monkeypatch.setattr("app.agents.graph.build_knowledge_proposal", broken)
     result, status, _, _ = await run()
     assert status == 200 and result.outcome == "answered" and result.response
-    assert result.knowledge_proposal is None and result.reason == "knowledge_proposal_failed"
+    assert result.knowledge_proposal is None and result.reason == "qa_passed"
+    assert all(event.node != "knowledge" for event in result.events)
 
 
 async def test_tampered_answer_fails_qa_and_is_not_exposed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -426,10 +548,11 @@ async def test_late_server_failure_cannot_start_retry_after_deadline() -> None:
     assert len(backend.calls) <= 1
 
 
-async def test_completed_qa_survives_optional_knowledge_step_exhaustion() -> None:
+async def test_post_graph_knowledge_does_not_consume_a_graph_step() -> None:
     result, status, _, _ = await run(max_steps=4)
     assert status == 200 and result.outcome == "answered"
-    assert result.knowledge_proposal is None
+    assert result.knowledge_proposal is not None
+    assert [event.node for event in result.events] == ["triage", "retrieval", "resolution", "qa"]
 
 
 async def test_proposal_id_is_stable_without_persisting_knowledge() -> None:

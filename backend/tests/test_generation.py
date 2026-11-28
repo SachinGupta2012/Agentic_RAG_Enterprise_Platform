@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.generation.config import GenerationSettings
 from app.generation.dependencies import get_response_service
-from app.generation.schemas import EvidenceSource
+from app.generation.schemas import EvidenceSource, GenerationRequestPart
 from app.generation.service import ResponseService, bound_sources
 from app.main import app
 from app.providers.chat import (
@@ -103,6 +103,60 @@ def test_no_resolution_skips_model_and_model_can_abstain() -> None:
     assert chat.calls == 0
     assert service.generate("Cannot sign in", [SOURCE]).reason == "model_abstained"
     assert chat.calls == 1
+
+
+def test_partitioned_generation_accounts_for_every_part_in_one_call() -> None:
+    chat = FakeChat(
+        json.dumps(
+            {
+                "status": "answered",
+                "claims": [
+                    {
+                        "request_part_id": "P1",
+                        "text": "Clear your browser cache.",
+                        "evidence": [{"source_id": "S1", "quote": RESOLUTION}],
+                    }
+                ],
+                "unanswered_request_part_ids": ["P2"],
+            }
+        )
+    )
+    result = ResponseService(settings(), {"groq": chat}).generate_for_parts(
+        "Cache and sign-in questions",
+        [
+            GenerationRequestPart(part_id="P1", text="Explain the cache action"),
+            GenerationRequestPart(part_id="P2", text="Explain the sign-in action"),
+        ],
+        [SOURCE],
+    )
+    assert result.response.status == "answered"
+    assert result.answered_part_ids == {"P1"}
+    assert result.unanswered_part_ids == {"P2"}
+    assert json.loads(chat.user)["request_parts"][1]["part_id"] == "P2"
+    assert chat.calls == 1
+
+
+def test_partitioned_generation_rejects_missing_or_unknown_part_coverage() -> None:
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "request_part_id": "P9",
+                    "text": "Clear your browser cache.",
+                    "evidence": [{"source_id": "S1", "quote": RESOLUTION}],
+                }
+            ],
+            "unanswered_request_part_ids": [],
+        }
+    )
+    result = ResponseService(settings(), {"groq": FakeChat(output)}).generate_for_parts(
+        "Cache question",
+        [GenerationRequestPart(part_id="P1", text="Explain the cache action")],
+        [SOURCE],
+    )
+    assert result.response.reason == "unverified_evidence"
+    assert not result.answered_part_ids
 
 
 def test_context_is_redacted_deduplicated_and_bounded() -> None:

@@ -50,6 +50,21 @@ class Settings(BaseSettings):
         return self.qdrant_api_key.get_secret_value()
 
 
+class GroundingPilotSettings(BaseSettings):
+    """Bounds for the optional, read-only 40-question generation evaluation."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env", env_prefix="GROUNDING_PILOT_", extra="ignore"
+    )
+    retrieval_path: Path = Path("data/processed/tickets_retrieval.parquet")
+    output_root: Path = Path("data/eval")
+    deadline_seconds: int = Field(default=900, ge=60, le=900)
+    max_quota_wait_seconds: int = Field(default=60, ge=1, le=60)
+    audit_deadline_seconds: int = Field(default=300, ge=60, le=300)
+    audit_max_output_tokens: int = Field(default=1024, ge=512, le=1536)
+    corrected_deadline_seconds: int = Field(default=600, ge=60, le=600)
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Return the process-wide settings instance."""

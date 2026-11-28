@@ -9,9 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.generation.config import Provider
 from app.generation.schemas import EvidenceSource, ResponseRequest, ResponseResult
 
-Node = Literal[
-    "triage", "retrieval", "investigation", "resolution", "qa", "escalation", "knowledge", "end"
-]
+Node = Literal["triage", "retrieval", "investigation", "resolution", "qa", "end"]
 Outcome = Literal["answered", "needs_clarification", "escalated", "unavailable"]
 
 
@@ -47,6 +45,23 @@ class KnowledgeProposal(BaseModel):
     publication_allowed: Literal[False] = False
 
 
+class RequestPart(BaseModel):
+    """A deterministic request partition used for mixed-request completeness checks."""
+
+    part_id: str
+    text: str
+    disposition: Literal["supported", "unsupported", "clarification"]
+    reason: Literal[
+        "support_request",
+        "private_secret",
+        "live_private_data",
+        "unsupported_request",
+        "ambiguous_sensitive_request",
+        "more_details_needed",
+    ]
+    notice: str | None = None
+
+
 class WorkData(BaseModel):
     model_config = ConfigDict(extra="forbid")
     state_version: Literal["1"] = "1"
@@ -54,6 +69,10 @@ class WorkData(BaseModel):
     request: OrchestrationRequest
     original_query: str
     query: str
+    supported_query: str
+    request_parts: list[RequestPart] = Field(default_factory=list)
+    answered_part_ids: list[str] = Field(default_factory=list)
+    clarified_part_ids: list[str] = Field(default_factory=list)
     provider: Provider
     model: str
     intent: str = "general_support"
@@ -77,7 +96,6 @@ class WorkData(BaseModel):
     retrieval_mode: str = "hybrid_rrf"
     retrieval_ms: float = 0
     outcome: Outcome | None = None
-    proposal: KnowledgeProposal | None = None
     http_status: int = 200
     retry_after: int | None = None
 
@@ -89,7 +107,7 @@ class WorkflowState(TypedDict):
 
 class OrchestrationResult(BaseModel):
     run_id: str
-    graph_version: str = "orchestration-v1"
+    graph_version: str = "orchestration-v2"
     outcome: Outcome
     reason: str
     response: ResponseResult | None

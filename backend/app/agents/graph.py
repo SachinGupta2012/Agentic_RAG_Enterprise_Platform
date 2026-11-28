@@ -1,4 +1,4 @@
-"""Seven small sequential LangGraph nodes over the existing Phase 2/3 services."""
+"""Four core LangGraph nodes plus one bounded, conditional investigation node."""
 
 from __future__ import annotations
 
@@ -19,19 +19,32 @@ from langgraph.runtime import Runtime
 from langsmith.run_helpers import tracing_context
 
 from app.agents.config import OrchestrationSettings
+from app.agents.knowledge import build_knowledge_proposal
+from app.agents.request_parts import (
+    MAX_REQUEST_PARTS,
+    evidence_clarification,
+    partition_request,
+    required_notices,
+    supported_query,
+)
 from app.agents.state import (
     Event,
-    KnowledgeProposal,
     Node,
     OrchestrationRequest,
     OrchestrationResult,
+    Outcome,
     WorkData,
     WorkflowState,
     merge_events,
 )
 from app.core.io_budget import BudgetExceeded, RunBudget, active_budget
-from app.generation.schemas import EvidenceSource
-from app.generation.service import PROMPT_VERSION, ResponseService, TicketStore, bound_sources
+from app.generation.schemas import EvidenceSource, GenerationRequestPart
+from app.generation.service import (
+    PART_PROMPT_VERSION,
+    ResponseService,
+    TicketStore,
+    bound_sources,
+)
 from app.providers.chat import ProviderError, ProviderNotConfigured, ProviderRateLimited
 from app.retrieval.pii import redact_pii
 from app.retrieval.schemas import RetrievalFilters, RetrievalSearchRequest
@@ -53,6 +66,27 @@ def update(data: WorkData, **changes: Any) -> WorkData:
     return WorkData.model_validate({**data.model_dump(), **changes})
 
 
+def terminal(
+    data: WorkData,
+    reason: str,
+    *,
+    outcome: Outcome = "escalated",
+    http_status: int | None = None,
+    retry_after: int | None = None,
+) -> WorkData:
+    changes: dict[str, Any] = {
+        "next_node": "end",
+        "outcome": outcome,
+        "reason": reason,
+        "draft": None,
+    }
+    if http_status is not None:
+        changes["http_status"] = http_status
+    if retry_after is not None:
+        changes["retry_after"] = retry_after
+    return update(data, **changes)
+
+
 def triage(data: WorkData, context: RunContext) -> WorkData:
     query = data.query.lower()
     if len(re.findall(r"\w+", query)) < 2 or query.strip(".!?") in {
@@ -60,15 +94,25 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
         "help me",
         "hello there",
     }:
-        return update(
-            data,
-            next_node="escalation",
+        return terminal(data, "more_details_needed", outcome="needs_clarification")
+    parts = partition_request(data.original_query)
+    if len(parts) > MAX_REQUEST_PARTS or any(len(part.text) < 3 for part in parts):
+        return terminal(
+            update(data, request_parts=parts),
+            "request_parts_need_clarification",
             outcome="needs_clarification",
-            reason="more_details_needed",
         )
-    if re.match(r"(?:please )?(?:write (?:a |me a )?(?:poem|story)|tell (?:me )?a joke)\b", query):
-        return update(
-            data, next_node="escalation", outcome="escalated", reason="unsupported_request"
+    answerable_query = supported_query(parts)
+    if not answerable_query:
+        clarification = next((part for part in parts if part.disposition == "clarification"), None)
+        if clarification is not None:
+            return terminal(
+                update(data, request_parts=parts),
+                clarification.reason,
+                outcome="needs_clarification",
+            )
+        return terminal(
+            update(data, request_parts=parts), "unsupported_request", outcome="escalated"
         )
     intent = "general_support"
     for label, pattern in [
@@ -82,6 +126,9 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
     return update(
         data,
         next_node="retrieval",
+        query=answerable_query,
+        supported_query=answerable_query,
+        request_parts=parts,
         intent=intent,
         urgency="urgent" if re.search(r"\b(urgent|outage)\b", query) else "normal",
         language=context.filters.language or "und",
@@ -91,6 +138,13 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
 
 def can_investigate(data: WorkData, context: RunContext) -> bool:
     return context.settings.investigation_enabled and data.investigations == 0
+
+
+def refined_query(query: str) -> str:
+    """Return the only deterministic retry query currently allowed by policy."""
+    return re.sub(
+        r"^(?:hi[,! ]+|hello[,! ]+|please\s+|help me with\s+)+", "", query, flags=re.I
+    ).strip()
 
 
 def retrieval(data: WorkData, context: RunContext) -> WorkData:
@@ -135,8 +189,10 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
         else "no_usable_evidence"
     )
     target: Node = "resolution"
+    outcome = data.outcome
     if not sources or variance:
-        target = "investigation" if can_investigate(data, context) else "escalation"
+        target = "investigation" if can_investigate(data, context) else "end"
+        outcome = None if target == "investigation" else "escalated"
     return update(
         data,
         sources=sources,
@@ -144,10 +200,13 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
         context_version=data.context_version + 1,
         draft=None,
         draft_version=None,
+        answered_part_ids=[],
+        clarified_part_ids=[],
         retrieval_mode=result.retrieval_mode,
         collection=result.collection,
         retrieval_ms=data.retrieval_ms + (time.perf_counter() - started) * 1000,
         next_node=target,
+        outcome=outcome,
         reason=reason,
         findings=[reason],
     )
@@ -155,11 +214,9 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
 
 def investigation(data: WorkData, context: RunContext) -> WorkData:
     if not can_investigate(data, context):
-        return update(data, next_node="escalation", reason="investigation_exhausted")
+        return terminal(data, "investigation_exhausted")
     # Only remove conversational boilerplate; never invent facts or relax filters.
-    refined = re.sub(
-        r"^(?:hi[,! ]+|hello[,! ]+|please\s+|help me with\s+)+", "", data.query, flags=re.I
-    ).strip()
+    refined = refined_query(data.query)
     if (
         refined.casefold() != data.query.casefold()
         and len(refined) >= 3
@@ -170,46 +227,78 @@ def investigation(data: WorkData, context: RunContext) -> WorkData:
         )
     if data.sources and data.reason == "qa_rejected" and data.drafts < context.settings.max_drafts:
         return update(data, investigations=1, next_node="resolution", reason="one_draft_repair")
-    return update(
-        data,
-        investigations=1,
-        next_node="escalation",
-        reason="resolution_variance_unresolved"
+    return terminal(
+        update(data, investigations=1),
+        "resolution_variance_unresolved"
         if data.reason == "resolution_variance"
         else "insufficient_evidence",
     )
 
 
 def resolution(data: WorkData, context: RunContext) -> WorkData:
-    draft = context.generation.generate(
-        data.original_query,
+    supported_parts = [part for part in data.request_parts if part.disposition == "supported"]
+    generated = context.generation.generate_for_parts(
+        data.supported_query,
+        [GenerationRequestPart(part_id=part.part_id, text=part.text) for part in supported_parts],
         data.sources,
         provider=data.provider,
         retrieval_mode=data.retrieval_mode,
         collection=data.collection,
         retrieval_latency_ms=data.retrieval_ms,
     )
+    draft = generated.response
     draft.query_pii_redactions = dict(data.redaction_counts)
-    target: Node = "qa" if draft.status == "answered" else "escalation"
+    if draft.status == "answered":
+        clarified = [
+            evidence_clarification(part)
+            for part in supported_parts
+            if part.part_id in generated.unanswered_part_ids
+        ]
+        notices = [*clarified, *required_notices(data.request_parts)]
+        if notices:
+            draft.answer = "\n\n".join([draft.answer, *notices])
+    target: Node = "qa" if draft.status == "answered" else "end"
     if draft.reason == "unverified_evidence" and can_investigate(data, context):
         target = "investigation"
-    return update(
+    if (
+        draft.reason == "model_abstained"
+        and can_investigate(data, context)
+        and data.retrievals < context.settings.max_retrievals
+        and refined_query(data.query).casefold() != data.query.casefold()
+    ):
+        target = "investigation"
+    result = update(
         data,
         draft=draft,
         draft_version=data.context_version,
+        answered_part_ids=sorted(generated.answered_part_ids),
+        clarified_part_ids=sorted(generated.unanswered_part_ids),
         next_node=target,
-        reason="qa_rejected" if draft.reason == "unverified_evidence" else draft.reason,
+        reason="qa_rejected"
+        if draft.reason == "unverified_evidence"
+        else "model_abstained_recoverable"
+        if target == "investigation"
+        else draft.reason,
     )
+    return result if target != "end" else terminal(result, draft.reason)
 
 
 def qa(data: WorkData, context: RunContext) -> WorkData:
     draft = data.draft
     if draft is None:
-        return update(data, next_node="escalation", reason="missing_draft")
+        return terminal(data, "missing_draft")
     sources = {source.source_id: source for source in draft.sources}
     original = {source.ticket_id: source for source in data.sources}
     expected_context = json.dumps(
-        {"question": data.original_query, "sources": [s.model_dump() for s in draft.sources]},
+        {
+            "question": data.supported_query,
+            "sources": [s.model_dump() for s in draft.sources],
+            "request_parts": [
+                GenerationRequestPart(part_id=part.part_id, text=part.text).model_dump()
+                for part in data.request_parts
+                if part.disposition == "supported"
+            ],
+        },
         ensure_ascii=False,
     )
     citations_valid = bool(draft.claims) and all(
@@ -233,12 +322,21 @@ def qa(data: WorkData, context: RunContext) -> WorkData:
         )
         for claim in draft.claims
     ]
+    clarified = [
+        evidence_clarification(part)
+        for part in data.request_parts
+        if part.part_id in data.clarified_part_ids
+    ]
+    notices = [*clarified, *required_notices(data.request_parts)]
+    expected_answer = "\n\n".join([*lines, *notices])
+    supported_parts = [part for part in data.request_parts if part.disposition == "supported"]
+    non_supported_parts = [part for part in data.request_parts if part.disposition != "supported"]
     checks = {
         "answered": draft.status == "answered" and draft.reason == "supported_claims",
         "context_version": data.draft_version == data.context_version,
         "provenance": draft.provider == data.provider
         and draft.model == data.model
-        and draft.prompt_version == PROMPT_VERSION,
+        and draft.prompt_version == PART_PROMPT_VERSION,
         "source_identity": bool(draft.sources)
         and len(sources) == len(draft.sources)
         and all(
@@ -248,45 +346,29 @@ def qa(data: WorkData, context: RunContext) -> WorkData:
         "context_hash": draft.context_sha256
         == hashlib.sha256(expected_context.encode()).hexdigest(),
         "citations_and_quotes": citations_valid,
-        "answer_matches_claims": draft.answer == "\n\n".join(lines),
+        "answer_matches_claims": draft.answer == expected_answer,
+        "request_part_completeness": bool(supported_parts)
+        and bool(data.answered_part_ids)
+        and not (set(data.answered_part_ids) & set(data.clarified_part_ids))
+        and {part.part_id for part in supported_parts}
+        == set(data.answered_part_ids) | set(data.clarified_part_ids)
+        and all(
+            evidence_clarification(part) in draft.answer
+            for part in supported_parts
+            if part.part_id in data.clarified_part_ids
+        )
+        and all(part.notice and part.notice in draft.answer for part in non_supported_parts),
     }
     passed = all(checks.values())
-    return update(
+    result = update(
         data,
         qa_checks=checks,
         outcome="answered" if passed else None,
-        next_node=("knowledge" if context.settings.knowledge_enabled else "end")
-        if passed
-        else "investigation"
-        if can_investigate(data, context)
-        else "escalation",
+        next_node="end" if passed else "investigation" if can_investigate(data, context) else "end",
         reason="qa_passed" if passed else "qa_rejected",
     )
-
-
-def escalation(data: WorkData, context: RunContext) -> WorkData:
-    return update(
-        data,
-        next_node="end",
-        outcome=data.outcome if data.outcome != "answered" and data.outcome else "escalated",
-        draft=None,
-        proposal=None,
-    )
-
-
-def knowledge(data: WorkData, context: RunContext) -> WorkData:
-    if (
-        data.outcome != "answered"
-        or not data.qa_checks
-        or not all(data.qa_checks.values())
-        or data.draft is None
-    ):
-        return update(data, next_node="escalation", reason="knowledge_requires_qa")
-    by_id = {s.source_id: s.ticket_id for s in data.draft.sources}
-    tickets = sorted({by_id[e.source_id] for claim in data.draft.claims for e in claim.evidence})
-    key = hashlib.sha256(json.dumps([tickets, PROMPT_VERSION], sort_keys=True).encode()).hexdigest()
-    return update(
-        data, proposal=KnowledgeProposal(proposal_id=key, ticket_ids=tickets), next_node="end"
+    return (
+        result if passed or result.next_node == "investigation" else terminal(result, "qa_rejected")
     )
 
 
@@ -296,8 +378,6 @@ OPERATIONS: dict[Node, Callable[[WorkData, RunContext], WorkData]] = {
     "investigation": investigation,
     "resolution": resolution,
     "qa": qa,
-    "escalation": escalation,
-    "knowledge": knowledge,
 }
 
 
@@ -306,8 +386,7 @@ def wrapped(node: Node) -> Callable[..., Any]:
         context, data = runtime.context, state["data"]
         started = time.perf_counter()
         try:
-            if node != "escalation":
-                context.budget.remaining()
+            context.budget.remaining()
             if node == "retrieval":
                 if data.retrievals >= context.settings.max_retrievals:
                     raise BudgetExceeded("retrieval_budget_exhausted")
@@ -316,34 +395,15 @@ def wrapped(node: Node) -> Callable[..., Any]:
                 if data.drafts >= context.settings.max_drafts:
                     raise BudgetExceeded("draft_budget_exhausted")
                 data = update(data, drafts=data.drafts + 1)
-            try:
-                result = await asyncio.to_thread(OPERATIONS[node], data, context)
-            except Exception:
-                if node != "knowledge" or data.outcome != "answered":
-                    raise
-                result = update(
-                    data, next_node="end", proposal=None, reason="knowledge_proposal_failed"
-                )
-            if node not in ("escalation", "knowledge"):
-                context.budget.remaining()
+            result = await asyncio.to_thread(OPERATIONS[node], data, context)
+            context.budget.remaining()
         except BudgetExceeded as exc:
-            result = (
-                update(data, next_node="end", proposal=None, reason="knowledge_deferred")
-                if node == "knowledge" and data.outcome == "answered"
-                else update(
-                    data,
-                    next_node="escalation",
-                    outcome="unavailable",
-                    reason=str(exc),
-                    http_status=503,
-                )
-            )
+            result = terminal(data, str(exc), outcome="unavailable", http_status=503)
         except ProviderRateLimited as exc:
-            result = update(
+            result = terminal(
                 data,
-                next_node="escalation",
-                outcome="unavailable",
                 reason="provider_quota",
+                outcome="unavailable",
                 http_status=429,
                 retry_after=exc.retry_after,
             )
@@ -355,18 +415,10 @@ def wrapped(node: Node) -> Callable[..., Any]:
                 if isinstance(exc, ProviderError)
                 else "retrieval_unavailable"
             )
-            result = update(
-                data, next_node="escalation", outcome="unavailable", reason=reason, http_status=503
-            )
+            result = terminal(data, reason, outcome="unavailable", http_status=503)
         except Exception:
-            if node != "knowledge" or data.outcome != "answered":
-                logger.error(
-                    "orchestration_node_failed", extra={"run_id": data.run_id, "node": node}
-                )
-                raise RuntimeError("Unexpected orchestration failure") from None
-            result = update(
-                data, next_node="end", proposal=None, reason="knowledge_proposal_failed"
-            )
+            logger.error("orchestration_node_failed", extra={"run_id": data.run_id, "node": node})
+            raise RuntimeError("Unexpected orchestration failure") from None
         event = Event(
             event_id=f"{data.run_id}:{len(state['events']):03d}",
             node=node,
@@ -426,6 +478,7 @@ class Orchestrator:
             request=safe_request,
             original_query=query,
             query=query,
+            supported_query=query,
             provider=provider,
             model=generation.settings.model_for(provider),
             redaction_counts=redactions.as_dict(),
@@ -464,28 +517,30 @@ class Orchestrator:
                 if isinstance(exc, BudgetExceeded)
                 else "deadline_exceeded"
             )
-            data = (
-                update(data, proposal=None, reason="knowledge_deferred")
-                if data.outcome == "answered"
-                else update(
-                    data,
-                    outcome="unavailable",
-                    draft=None,
-                    proposal=None,
-                    reason=reason,
-                    http_status=503,
-                )
-            )
+            if data.outcome != "answered":
+                data = terminal(data, reason, outcome="unavailable", http_status=503)
         finally:
             budget.cancel()
             active_budget.reset(token)
+        proposal = None
+        if (
+            self.settings.knowledge_enabled
+            and data.outcome == "answered"
+            and data.draft is not None
+            and data.qa_checks
+            and all(data.qa_checks.values())
+        ):
+            try:
+                proposal = build_knowledge_proposal(data.draft)
+            except Exception:
+                logger.error("knowledge_proposal_failed", extra={"run_id": data.run_id})
         result = OrchestrationResult(
             run_id=data.run_id,
             outcome=data.outcome or "unavailable",
             reason=data.reason,
             response=data.draft if data.outcome == "answered" else None,
             qa_checks=data.qa_checks,
-            knowledge_proposal=data.proposal,
+            knowledge_proposal=proposal,
             events=events,
             retry_after=data.retry_after,
             counters={
@@ -499,7 +554,8 @@ class Orchestrator:
             total_latency_ms=round((time.perf_counter() - started) * 1000, 2),
             handoff_summary=None
             if data.outcome == "answered"
-            else "No verified answer was produced. Use the reason code to clarify or route this request.",
+            else "\n\n".join(required_notices(data.request_parts))
+            or "No verified answer was produced. Use the reason code to clarify or route this request.",
         )
         logger.info(
             "orchestration_complete",
@@ -509,7 +565,7 @@ class Orchestrator:
                 "provider": data.provider,
                 "model": data.model,
                 "graph_version": result.graph_version,
-                "prompt_version": PROMPT_VERSION,
+                "prompt_version": data.draft.prompt_version if data.draft else None,
                 "context_sha256": data.draft.context_sha256 if data.draft else None,
                 "usage": data.draft.usage if data.draft else {},
                 "total_latency_ms": result.total_latency_ms,

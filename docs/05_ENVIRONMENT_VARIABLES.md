@@ -1,0 +1,135 @@
+# 05 — Environment Variables
+
+## Status
+
+Configuration is loaded from `.env` through Pydantic settings. Copy `.env.example` to `.env` and
+keep real credentials out of version control.
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Unknown variables are ignored by settings models. Invalid bounded values fail validation instead of
+silently expanding runtime limits.
+
+## Application
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `APP_NAME` | Enterprise Support Intelligence Platform | FastAPI title |
+| `APP_ENV` | `development` | Environment label |
+| `API_V1_PREFIX` | `/api/v1` | Versioned API prefix |
+
+## Qdrant and retrieval
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `QDRANT_URL` | Empty | Qdrant Cloud URL; required for live retrieval |
+| `QDRANT_API_KEY` | Empty | Qdrant credential |
+| `QDRANT_COLLECTION` | `support_tickets_v1` | Collection name |
+| `QDRANT_DENSE_MODEL` | `sentence-transformers/all-minilm-l6-v2` | Cloud dense inference model |
+| `QDRANT_DENSE_VECTOR_SIZE` | `384` | Expected dense dimension |
+| `QDRANT_SPARSE_MODEL` | `qdrant/bm25` | Sparse inference model |
+| `QDRANT_DENSE_VECTOR` | `dense` | Dense vector name |
+| `QDRANT_SPARSE_VECTOR` | `bm25` | Sparse vector name |
+| `RETRIEVAL_DEFAULT_MODE` | `hybrid` | Default search mode |
+| `RETRIEVAL_PREFETCH_LIMIT` | `50` | Per-branch hybrid candidate limit |
+| `RETRIEVAL_RRF_K` | `60` | Reciprocal-rank-fusion constant |
+| `RETRIEVAL_TIMEOUT_SECONDS` | `60` | Retrieval timeout |
+| `RETRIEVAL_BATCH_SIZE` | `64` | Ingestion batch size |
+
+The configured dense dimension and vector names must match the existing collection exactly.
+
+## Preprocessing
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PREPROCESS_INPUT` | Empty | Local CSV or single-CSV ZIP |
+| `PREPROCESS_HF_DATASET` | Empty | Optional public Hugging Face dataset |
+| `PREPROCESS_HF_REVISION` | Empty | Required exact 40-character commit when using Hugging Face |
+| `PREPROCESS_SOURCE_DATASET` | Public Kaggle dataset ID | Provenance label |
+| `PREPROCESS_RETRIEVAL_ROWS` | `16000` | Retrieval target |
+| `PREPROCESS_DEV_ROWS` | `2000` | Development target |
+| `PREPROCESS_EVAL_ROWS` | `2000` | Evaluation target |
+| `PREPROCESS_RANDOM_SEED` | `42` | Deterministic split seed |
+| `PREPROCESS_TARGET_LANGUAGES` | `["en"]` | Accepted normalized languages |
+| `PREPROCESS_MIN_QUERY_CHARS` | `20` | Minimum issue length |
+| `PREPROCESS_MAX_QUERY_CHARS` | `20000` | Maximum issue length |
+| `PREPROCESS_NEAR_DUP_THRESHOLD` | `0.88` | Lexical grouping threshold |
+| `PREPROCESS_HASH_FEATURES` | `65536` | Stateless hashing dimension |
+| `PREPROCESS_NEIGHBOR_BATCH_SIZE` | `256` | Neighbor-query batch size |
+| `PREPROCESS_OUTPUT_ROOT` | `data/preprocessing_runs` | Fresh-run parent directory |
+| `PREPROCESS_DENSE_MODEL` | MiniLM model | Recorded dense model profile |
+| `PREPROCESS_DENSE_MAX_TOKENS` | `256` | Dense WordPiece cap |
+| `PREPROCESS_SPARSE_MAX_TOKENS` | `2048` | Sparse safety cap |
+| `PREPROCESS_SPARSE_ISSUE_FRACTION` | `0.5` | Sparse issue/resolution allocation |
+
+`PREPROCESS_INPUT` and `PREPROCESS_HF_DATASET` are mutually exclusive.
+
+## Generation providers
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GROQ_API_KEY` | Empty | Groq runtime and optional judge credential |
+| `GEMINI_API_KEY` | Empty | Gemini runtime and optional judge credential |
+| `CLOUDFLARE_API_TOKEN` | Empty | Cloudflare Workers AI token |
+| `CLOUDFLARE_ACCOUNT_ID` | Empty | Cloudflare account ID |
+| `GENERATION_PROVIDER` | `groq` | Explicit default provider |
+| `GENERATION_ENABLED_PROVIDERS` | `["groq"]` | Allowlisted runtime providers |
+| `GENERATION_GROQ_MODEL` | `openai/gpt-oss-120b` | Groq model |
+| `GENERATION_GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model |
+| `GENERATION_CLOUDFLARE_MODEL` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Cloudflare model |
+| `GENERATION_TEMPERATURE` | `0` | Sampling temperature |
+| `GENERATION_MAX_OUTPUT_TOKENS` | `1536` | Per-generation output cap |
+| `GENERATION_TIMEOUT_SECONDS` | `30` | Provider timeout |
+| `GENERATION_CONTEXT_CHARS` | `8000` | Bounded evidence context |
+| `GENERATION_REQUESTS_PER_MINUTE` | `6` | Process-local request admission limit |
+| `GENERATION_TOKENS_PER_MINUTE` | `6000` | Process-local token admission limit |
+
+There is no automatic provider fallback. A requested provider must be enabled and configured.
+
+## Orchestration
+
+| Variable | Default | Allowed maximum |
+| --- | ---: | ---: |
+| `ORCHESTRATION_ENABLED` | `false` | Boolean |
+| `ORCHESTRATION_INVESTIGATION_ENABLED` | `true` | Boolean |
+| `ORCHESTRATION_KNOWLEDGE_ENABLED` | `true` | Boolean |
+| `ORCHESTRATION_TIMEOUT_SECONDS` | `120` | `120` |
+| `ORCHESTRATION_MAX_RETRIEVALS` | `2` | `2` |
+| `ORCHESTRATION_MAX_DRAFTS` | `2` | `2` |
+| `ORCHESTRATION_MAX_LLM_ATTEMPTS` | `4` | `4` |
+| `ORCHESTRATION_MAX_TOKENS` | `12000` | `16000` |
+| `ORCHESTRATION_MAX_STEPS` | `16` | `16` |
+
+These values are server-owned. Request payloads cannot override them.
+
+## Offline relevance judge
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `JUDGE_PROVIDER` | `groq` | `groq` or `gemini` |
+| `JUDGE_MODEL` | Provider default | Explicit judge model |
+| `JUDGE_TEMPERATURE` | `0` | Judge sampling temperature |
+| `JUDGE_MAX_OUTPUT_TOKENS` | `1024` | Judge output cap |
+| `JUDGE_REASONING_EFFORT` | `low` | Recorded reasoning profile |
+| `JUDGE_TIMEOUT_SECONDS` | `60` | Request timeout |
+| `JUDGE_MAX_RETRIES` | `5` | Transient retry cap |
+| `JUDGE_OUTPUT_RETRIES` | `2` | Invalid-output retry cap |
+| `JUDGE_BACKOFF_BASE_SECONDS` | `2` | Backoff base |
+| `JUDGE_BACKOFF_MAX_SECONDS` | `60` | Backoff ceiling |
+| `JUDGE_REQUESTS_PER_MINUTE` | `0` | Optional spacing; zero means settings-level unlimited |
+| `JUDGE_MAX_DOCUMENT_CHARS` | `4000` | Per-document prompt bound |
+
+Judge settings are offline-only and do not affect runtime generation.
+
+## Reserved variables
+
+The following variables are present for future phases but are not active runtime features:
+
+- `JWT_SECRET_KEY`, `JWT_ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES`,
+  `REFRESH_TOKEN_EXPIRE_DAYS` — authentication is not implemented.
+- `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` — external tracing is not enabled.
+- `REDIS_URL` — Redis caching is not implemented.
+
+Do not interpret configuration placeholders as implemented security or infrastructure.

@@ -39,6 +39,23 @@ class GeneratedPayload(BaseModel):
     claims: list[SupportedClaim] = Field(max_length=5)
 
 
+class GenerationRequestPart(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    part_id: str = Field(pattern=r"^P[1-9][0-9]*$")
+    text: str = Field(min_length=3, max_length=2000)
+
+
+class PartitionedSupportedClaim(SupportedClaim):
+    request_part_id: str = Field(pattern=r"^P[1-9][0-9]*$")
+
+
+class PartitionedGeneratedPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: Literal["answered", "insufficient_evidence"]
+    claims: list[PartitionedSupportedClaim] = Field(max_length=5)
+    unanswered_request_part_ids: list[str] = Field(max_length=5)
+
+
 class ResponseResult(BaseModel):
     status: Literal["answered", "insufficient_evidence"]
     answer: str
