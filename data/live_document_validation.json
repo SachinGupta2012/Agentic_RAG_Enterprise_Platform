@@ -1,0 +1,81 @@
+{
+  "created_at": "2026-11-29T12:19:18.840610+00:00",
+  "collection": "support_documents_v2",
+  "chunk_count": 3076,
+  "dense_vector_size": 384,
+  "valkey_reachable": true,
+  "search": {
+    "count": 5,
+    "retrieval_mode": "hybrid_rrf_mmr_rerank",
+    "latency_ms": 3471.27,
+    "sources": [
+      {
+        "citation": 1,
+        "source": "true_data/monitor_job.docx",
+        "title": "How to monitor Kubernetes job status and logs",
+        "section": "Checking Job Status with kubectl",
+        "position": 13,
+        "dataset_type": "true_data",
+        "rerank_score": 0.38168037
+      },
+      {
+        "citation": 2,
+        "source": "true_data/monitor_job.docx",
+        "title": "How to monitor Kubernetes job status and logs",
+        "section": "Creating a Job That Takes Longer",
+        "position": 16,
+        "dataset_type": "true_data",
+        "rerank_score": 0.26284182
+      },
+      {
+        "citation": 3,
+        "source": "true_data/monitor_job.docx",
+        "title": "How to monitor Kubernetes job status and logs",
+        "section": "Creating Your First Kubernetes Job",
+        "position": 8,
+        "dataset_type": "true_data",
+        "rerank_score": 0.26133093
+      },
+      {
+        "citation": 4,
+        "source": "true_data/monitor_job.docx",
+        "title": "How to monitor Kubernetes job status and logs",
+        "section": "Creating the Job",
+        "position": 11,
+        "dataset_type": "true_data",
+        "rerank_score": 0.25982562
+      },
+      {
+        "citation": 5,
+        "source": "true_data/monitor_job.docx",
+        "title": "How to monitor Kubernetes job status and logs",
+        "section": "Understanding Job Status",
+        "position": 15,
+        "dataset_type": "true_data",
+        "rerank_score": 0.2043419
+      }
+    ]
+  },
+  "answer": {
+    "status": "answered",
+    "reason": "grounded_answer",
+    "answer": "Use kubectl get jobs to view the job\u2019s status, including name, completions, duration, and age. [1]\n\nIf the COMPLETIONS column shows 0/1, the job is still running or has failed; re\u2011run the command after a few seconds to update the status. [1]\n\nYou can also check pod status with kubectl get pods; a STATUS of Completed indicates the job finished successfully. [5]",
+    "provider": "groq",
+    "model": "openai/gpt-oss-120b",
+    "llm_called": true,
+    "source_citations": [
+      1,
+      5
+    ],
+    "total_latency_ms": 3797.5
+  },
+  "orchestration": {
+    "http_status": 200,
+    "outcome": "answered",
+    "reason": "qa_passed",
+    "graph_version": "orchestration-v3",
+    "retrievals": 1,
+    "llm_http_attempts": 1,
+    "collection": "support_documents_v2"
+  }
+}

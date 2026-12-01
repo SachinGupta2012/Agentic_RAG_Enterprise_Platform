@@ -50,6 +50,57 @@ class Settings(BaseSettings):
         return self.qdrant_api_key.get_secret_value()
 
 
+class DocumentSettings(BaseSettings):
+    """Multi-format document ingestion and retrieval settings."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_prefix="DOCUMENT_",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    noisy_root: Path = Path("data/noisy_data")
+    true_root: Path = Path("data/true_data")
+    collection: str = "support_documents_v2"
+    chunk_tokens: int = Field(default=800, ge=800, le=1200)
+    chunk_overlap_tokens: int = Field(default=100, ge=80, le=180)
+    dense_text_tokens: int = Field(default=256, ge=64, le=256)
+    candidate_k: int = Field(default=20, ge=5, le=50)
+    top_k: int = Field(default=5, ge=1, le=10)
+    mmr_lambda: float = Field(default=0.7, ge=0, le=1)
+    max_file_bytes: int = Field(default=25 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    reranker_provider: Literal["jina"] = "jina"
+    reranker_model: str = "jina-reranker-v2-base-multilingual"
+    reranker_url: str = "https://api.jina.ai/v1/rerank"
+    reranker_timeout_seconds: float = Field(default=30, gt=0, le=60)
+    reranker_max_attempts: int = Field(default=2, ge=1, le=2)
+    reranker_cache_ttl_seconds: int = Field(default=300, ge=0, le=3600)
+    reranker_cache_max_entries: int = Field(default=128, ge=0, le=1024)
+    jina_api_key: SecretStr = Field(default=SecretStr(""), validation_alias="JINA_API_KEY")
+    valkey_url: SecretStr = Field(
+        default=SecretStr(""), validation_alias=AliasChoices("VALKEY_URL", "REDIS_URL")
+    )
+    valkey_key_prefix: str = Field(default="support-rag", min_length=1, max_length=64)
+    valkey_socket_timeout_seconds: float = Field(default=2, gt=0, le=10)
+
+    @model_validator(mode="after")
+    def valid_document_bounds(self) -> "DocumentSettings":
+        if self.chunk_overlap_tokens >= self.chunk_tokens:
+            raise ValueError("Document chunk overlap must be smaller than chunk size")
+        if self.top_k > self.candidate_k:
+            raise ValueError("Document top_k cannot exceed candidate_k")
+        return self
+
+    @property
+    def jina_api_key_value(self) -> str:
+        return self.jina_api_key.get_secret_value().strip()
+
+    @property
+    def valkey_url_value(self) -> str:
+        return self.valkey_url.get_secret_value().strip()
+
+
 class GroundingPilotSettings(BaseSettings):
     """Bounds for the optional, read-only 40-question generation evaluation."""
 
@@ -70,6 +121,11 @@ def get_settings() -> Settings:
     """Return the process-wide settings instance."""
 
     return Settings()
+
+
+@lru_cache(maxsize=1)
+def get_document_settings() -> DocumentSettings:
+    return DocumentSettings()
 
 
 # Shared preprocessing configuration; runtime Qdrant settings above remain independent.

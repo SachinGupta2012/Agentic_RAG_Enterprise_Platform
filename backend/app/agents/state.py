@@ -11,6 +11,7 @@ from app.generation.schemas import EvidenceSource, ResponseRequest, ResponseResu
 
 Node = Literal["triage", "retrieval", "investigation", "resolution", "qa", "end"]
 Outcome = Literal["answered", "needs_clarification", "escalated", "unavailable"]
+RetrievalTarget = Literal["ticket", "document", "both"]
 
 
 class OrchestrationRequest(ResponseRequest):
@@ -92,6 +93,9 @@ class WorkData(BaseModel):
     retrievals: int = 0
     drafts: int = 0
     investigations: int = 0
+    retrieval_target: RetrievalTarget = "ticket"
+    part_retrieval_targets: dict[str, RetrievalTarget] = Field(default_factory=dict)
+    retrieval_targets_attempted: list[RetrievalTarget] = Field(default_factory=list)
     collection: str = "support_tickets_v1"
     retrieval_mode: str = "hybrid_rrf"
     retrieval_ms: float = 0
@@ -107,7 +111,7 @@ class WorkflowState(TypedDict):
 
 class OrchestrationResult(BaseModel):
     run_id: str
-    graph_version: str = "orchestration-v2"
+    graph_version: str = "orchestration-v3"
     outcome: Outcome
     reason: str
     response: ResponseResult | None

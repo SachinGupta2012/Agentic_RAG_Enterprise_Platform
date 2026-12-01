@@ -12,11 +12,13 @@ Phases 0–4 are implemented. The current backend provides:
 - evidence-grounded response generation with explicit citations;
 - bounded orchestration with Triage, Retrieval, Resolution, QA, and conditional Investigation;
 - mixed-request handling that answers supported parts and explicitly handles unsupported parts;
+- isolated multi-format document RAG for PDF, HTML, TXT, DOCX, and PPTX sources, with optional
+  shared Valkey rerank caching;
 - offline retrieval, grounding, and authoritative policy evaluation tools.
 
 Phase 4 is provisionally closed. This is a development milestone, not a production-readiness claim.
-Authentication, durable PostgreSQL persistence, a frontend, and independently verified semantic
-quality remain future work.
+The current deployment scope is single-user. Durable PostgreSQL persistence, a frontend, and
+independently verified semantic quality remain future work.
 
 ## Runtime flow
 
@@ -24,13 +26,15 @@ quality remain future work.
 Client
   -> FastAPI
   -> Triage
-  -> Retrieval (Qdrant)
+  -> deterministic ticket/document source routing
+  -> Retrieval (one or both Qdrant collections)
   -> Resolution (configured LLM provider)
   -> QA
   -> Answer or terminal outcome
 ```
 
-Investigation permits one bounded recovery attempt when evidence is missing or conflicting.
+Investigation permits one bounded alternate-source or repair attempt when evidence is missing or
+conflicting.
 Knowledge proposals are created after the live graph and are never published automatically.
 
 ## Quick start
@@ -56,6 +60,9 @@ The API documentation is available at `http://127.0.0.1:8000/docs`.
 | `GET /api/v1/responses/providers` | Enabled and configured generation providers |
 | `POST /api/v1/responses/generate` | Standalone grounded response generation |
 | `POST /api/v1/orchestration/respond` | Bounded Phase 4 response orchestration |
+| `GET /api/v1/documents/health` | Separate document collection readiness |
+| `POST /api/v1/documents/search` | Hybrid, diversified, reranked document search |
+| `POST /api/v1/documents/answer` | Grounded document answer with inline citations |
 
 ## Documentation
 
@@ -88,6 +95,12 @@ uv run --extra data --extra retrieval python processor.py `
 # Validate an existing split without ingestion
 uv run --extra data --extra retrieval python scripts/validate_splits.py `
   --processed-dir data/preprocessing_runs/<run-name>
+
+# Parse and chunk local documents without contacting Qdrant
+uv run --extra documents --extra retrieval python scripts/ingest_documents.py --dry-run
+
+# Prepare the offline 75-query document semantic-evaluation draft
+uv run --extra documents --extra retrieval python scripts/evaluate_documents.py prepare
 ```
 
 Ingestion and live Qdrant access are never implied by setup or tests. Run them only through the
@@ -99,6 +112,7 @@ explicit scripts and flags documented in the ingestion and evaluation guides.
 backend/app/agents/          LangGraph orchestration
 backend/app/api/v1/          FastAPI routes
 backend/app/evaluation/      Offline evaluation library
+backend/app/documents/       Multi-format parsing, chunking, retrieval, reranking, answering
 backend/app/generation/      Grounded response generation
 backend/app/preprocessing/   Importable preprocessing implementation
 backend/app/providers/       LLM HTTP adapters

@@ -30,6 +30,7 @@ An unpinned remote dataset revision is rejected.
 | `notebooks/01_dataset_ingestion.ipynb` | Thin notebook interface; contains no independent pipeline logic |
 | `scripts/validate_splits.py` | Offline validation of an existing export |
 | `scripts/ingest_qdrant.py` | Explicit Qdrant ingestion command |
+| `scripts/ingest_documents.py` | Multi-format document parse/chunk validation and explicit ingestion |
 
 ## Processing flow
 
@@ -97,6 +98,33 @@ split validation. The existing Qdrant collection was intentionally left unchange
 The tokenizer asset is packaged at `backend/app/preprocessing/assets/minilm_tokenizer.json` so token
 accounting does not require a runtime model download.
 
+## Multi-format documents
+
+Document ingestion is isolated from ticket ingestion. It recursively discovers supported files in
+`data/noisy_data/` and `data/true_data/`, rejects symlinks and paths outside those roots, and routes
+by extension:
+
+| Extension | Parser | Position metadata |
+| --- | --- | --- |
+| `.pdf` | `pypdf` | Page number |
+| `.html` | Beautiful Soup | Heading-derived section |
+| `.txt` | UTF-8/Windows text loader | File section |
+| `.docx` | `python-docx` | Heading-derived section |
+| `.pptx` | `python-pptx` | Slide number and title |
+
+Each section is split deterministically into 800-token chunks with 100-token overlap. A stable
+UUID5 chunk ID is derived from source identity, source hash, section position, and chunk position.
+Payloads retain source, title, section, position, dataset type, content hash, token range, and
+redacted chunk text. Dense input is capped at 256 WordPiece tokens to match the existing MiniLM
+profile; the complete bounded chunk is available to BM25 and answering.
+
+The current collection is `support_documents_v2`, with the existing 384-dimensional
+`sentence-transformers/all-minilm-l6-v2` dense model and `qdrant/bm25` sparse model. A write replaces
+one source safely: new deterministic points are upserted before stale points for that source are
+deleted. Version 2 records the improved title/section/head/middle/tail dense representation while
+preserving the full chunk for BM25 and answering. The ticket collection and retained v1 document
+collection are never recreated or modified.
+
 ## Safe commands
 
 Always start with a dry run:
@@ -128,6 +156,18 @@ Ingestion is intentionally separate:
 uv run --extra retrieval python scripts/ingest_qdrant.py --dry-run
 ```
 
+Validate every local document without creating a Qdrant client:
+
+```powershell
+uv run --extra documents --extra retrieval python scripts/ingest_documents.py --dry-run
+```
+
+`--write` is deliberately mutually exclusive with `--dry-run`. Use it only after explicit
+authorization, review of the dry-run report, and confirmation of the target collection.
+By default, any unreadable or no-text source fails before Qdrant is contacted. After reviewing the
+reported filenames, `--allow-partial` explicitly accepts those skips for either mode; the ingestion
+report records them.
+
 Do not remove `--dry-run` unless ingestion has been explicitly authorized and the target collection,
 manifest, and isolation metadata have been verified.
 
@@ -139,8 +179,18 @@ manifest, and isolation metadata have been verified.
 - Existing output directories are never overwritten.
 - Collection schema or vector-dimension mismatch fails before upsert.
 - The evaluation split is never used to reconstruct missing legacy metadata.
+- Unsupported, oversized, empty, encrypted, or malformed documents fail explicitly.
+- Image-only PDFs produce no usable text; OCR is outside the current parser.
 
 ## Verification
 
 Relevant tests are in `test_preprocessing.py`, `test_legacy_cleanup.py`, and `test_ingestion.py`.
-Routine tests use temporary data and mocked stores; live Qdrant contracts are opt-in.
+Routine tests use temporary data and mocked stores; live Qdrant contracts are opt-in. Document
+tests are in `backend/tests/test_documents.py` and exercise all five parser routes, deterministic
+chunking, safe replacement ordering, diversified/reranked retrieval, citations, abstention, and API
+compatibility without contacting Qdrant or an LLM provider.
+
+The authorized live ingestion discovered 64 files, parsed 63 files into 3,076 chunks, and explicitly
+skipped one image-only PDF with no extractable text. The parsed formats were 46 PDF, 5 HTML, 5 TXT,
+4 DOCX, and 3 PPTX. All 3,076 chunks were upserted to `support_documents_v2`; the ingestion report
+is written to the ignored local `data/document_ingestion_report.json` artifact.

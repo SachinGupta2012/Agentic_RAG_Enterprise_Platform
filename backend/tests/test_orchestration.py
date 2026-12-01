@@ -13,8 +13,13 @@ from fastapi.testclient import TestClient
 from app.agents.config import OrchestrationSettings, get_orchestration_settings
 from app.agents.dependencies import get_orchestrator, get_trusted_filters
 from app.agents.graph import OPERATIONS, Orchestrator
+from app.agents.source_router import classify_retrieval_target
 from app.agents.state import Event, OrchestrationRequest, merge_events
 from app.core.io_budget import BudgetExceeded, RunBudget, active_budget, read_timeout
+from app.documents.models import DocumentCandidate
+from app.documents.reranking import RankedCandidate
+from app.documents.retrieval import DocumentRetrievalResult
+from app.documents.schemas import DocumentSearchRequest
 from app.generation.config import GenerationSettings
 from app.generation.dependencies import get_response_service
 from app.generation.service import ResponseService
@@ -81,6 +86,37 @@ class Store:
             }
             for i in ids
         }
+
+
+class DocumentRetrieverStub:
+    def __init__(self, *, empty: bool = False) -> None:
+        self.empty = empty
+        self.requests: list[DocumentSearchRequest] = []
+        self.store = type("DocumentStoreStub", (), {"collection_name": "support_documents_v1"})()
+
+    def retrieve(self, request: DocumentSearchRequest) -> DocumentRetrievalResult:
+        self.requests.append(request)
+        ranked = (
+            []
+            if self.empty
+            else [
+                RankedCandidate(
+                    DocumentCandidate(
+                        chunk_id="document-chunk-1",
+                        text=RESOLUTION,
+                        source="true_data/operations-manual.txt",
+                        title="Operations Manual",
+                        section="Sign in",
+                        position=2,
+                        chunk_index=1,
+                        dataset_type="true_data",
+                        score=0.8,
+                    ),
+                    0.95,
+                )
+            ]
+        )
+        return DocumentRetrievalResult(request.query, ranked, 1.0, {})
 
 
 class Backend:
@@ -152,13 +188,19 @@ class Backend:
 async def run(
     store: Store | None = None,
     backend: Backend | None = None,
+    document_retriever: DocumentRetrieverStub | None = None,
     query: str = "Portal login problem",
     **settings: object,
 ):
     backend = backend or Backend()
     store = store or Store()
     graph = Orchestrator(OrchestrationSettings(_env_file=None, enabled=True, **settings))
-    result, status = await graph.run(OrchestrationRequest(query=query), store, backend.service())
+    result, status = await graph.run(
+        OrchestrationRequest(query=query),
+        store,
+        backend.service(),
+        document_retriever=document_retriever,  # type: ignore[arg-type]
+    )
     return result, status, store, backend
 
 
@@ -177,6 +219,57 @@ async def test_happy_path_has_core_nodes_and_post_graph_proposal_without_writes(
     assert result.counters["read_operations"] == 2
     assert result.knowledge_proposal and result.knowledge_proposal.publication_allowed is False
     assert len(store.requests) == store.fetches == 1
+
+
+@pytest.mark.parametrize(
+    ("query", "target"),
+    [
+        ("What did support ticket 123 say?", "ticket"),
+        ("What does the operations manual require?", "document"),
+        ("Compare ticket 123 with the operations policy", "both"),
+        ("How should I restart safely?", "ticket"),
+    ],
+)
+def test_source_router_is_deterministic(query: str, target: str) -> None:
+    assert classify_retrieval_target(query) == target
+
+
+async def test_explicit_document_request_avoids_ticket_retrieval() -> None:
+    documents = DocumentRetrieverStub()
+    result, status, store, backend = await run(
+        query="What does the operations manual require?",
+        document_retriever=documents,
+    )
+    assert status == 200 and result.outcome == "answered" and result.response
+    assert not store.requests and len(documents.requests) == len(backend.calls) == 1
+    assert result.response.collection == "support_documents_v1"
+    assert result.response.sources[0].ticket_id.startswith("DOC:")
+    assert result.knowledge_proposal is None
+
+
+async def test_mixed_source_request_retrieves_each_collection_once() -> None:
+    documents = DocumentRetrieverStub()
+    result, status, store, backend = await run(
+        query="What did support ticket 123 say AND what does the operations policy require?",
+        document_retriever=documents,
+    )
+    assert status == 200 and result.outcome == "answered"
+    assert len(store.requests) == len(documents.requests) == len(backend.calls) == 1
+    assert result.qa_checks["request_part_completeness"] is True
+    assert result.response and "+" in result.response.collection
+
+
+async def test_no_ticket_evidence_recovers_once_from_documents() -> None:
+    documents = DocumentRetrieverStub()
+    result, status, store, backend = await run(
+        store=Store(empty=True),
+        query="How should I restart safely?",
+        document_retriever=documents,
+    )
+    assert status == 200 and result.outcome == "answered"
+    assert len(store.requests) == len(documents.requests) == len(backend.calls) == 1
+    assert result.counters["retrievals"] == 2
+    assert result.counters["investigations"] == 1
 
 
 async def test_mixed_request_answers_supported_part_and_declines_secret_once() -> None:

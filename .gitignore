@@ -28,10 +28,15 @@ data/interim/*
 data/processed/*
 data/preprocessing_runs/
 data/eval/*
+data/semantic_evaluation/
+data/noisy_data/*
+data/true_data/*
 !data/raw/.gitkeep
 !data/interim/.gitkeep
 !data/processed/.gitkeep
 !data/eval/.gitkeep
+!data/noisy_data/.gitkeep
+!data/true_data/.gitkeep
 
 # Notebooks
 .ipynb_checkpoints/

@@ -43,6 +43,7 @@ contain the working corpus. Preserve required artifacts outside Git before repla
 
 Preprocessing and ingestion are separate operations. Removing `--dry-run` from
 `scripts/ingest_qdrant.py` can write to the configured collection and requires explicit approval.
+The same rule applies to `scripts/ingest_documents.py --write`.
 
 ## Retrieval
 
@@ -60,6 +61,30 @@ resolution. Evaluation comparisons must account for this difference.
 
 Reported recall is relative to judged pooled candidates, not absolute recall across all 16,000
 tickets. Unjudged corpus documents are not known negatives.
+
+### Document chunks and dense inputs have different bounds
+
+Document chunks are 800 tokens by default, while the existing MiniLM dense profile accepts a
+bounded 256-token representation. The dense representation deterministically includes title,
+section, and head/middle/tail coverage instead of only the beginning. BM25 and answering retain the
+full bounded chunk. Increasing the dense cap without changing the model profile does not add useful
+embedding context; semantic benefit still requires a frozen relevance benchmark.
+
+### Document reranking is an external boundary
+
+Document search sends the query and bounded candidate text to the configured Jina endpoint. Missing
+credentials or reranker failure returns an unavailable response; there is no silent ranking
+fallback. Successful reranks are cached process-locally for five minutes and, when `VALKEY_URL` is
+configured, in a fail-open shared cache containing only hashed keys and result indices/scores. Safe
+502/503/504 failures receive at most one retry. Review data-processing terms and model licensing
+before production use.
+
+### PDF parsing is not OCR
+
+`pypdf` extracts an existing text layer. Scanned/image-only PDFs need a separately approved OCR
+stage. DOCX tables, PPTX tables, and speaker notes are extracted; embedded images and complex object
+semantics remain excluded. The PDF parser falls back to `pdfplumber`, but neither parser performs
+OCR. Use `--allow-partial` only after reviewing every reported skip.
 
 ## Generation
 
@@ -108,8 +133,9 @@ independent semantic judge.
 
 ### Authentication variables are placeholders
 
-JWT-related variables do not mean authentication or tenant isolation is implemented. The trusted
-filter dependency is an integration point, not a complete identity layer.
+JWT-related variables do not mean authentication or tenant isolation is implemented. This project
+currently has an explicit single-user deployment scope. Add a real identity source and tenant
+policy before any multi-user or public deployment.
 
 ### Multiple workers have separate local quotas
 

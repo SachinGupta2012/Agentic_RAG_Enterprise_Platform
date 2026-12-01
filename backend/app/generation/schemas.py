@@ -65,7 +65,7 @@ class ResponseResult(BaseModel):
     provider: Provider
     model: str
     reported_model: str | None = None
-    prompt_version: str = "response-v1"
+    prompt_version: str = "response-v2"
     context_sha256: str
     llm_called: bool
     retrieval_mode: str

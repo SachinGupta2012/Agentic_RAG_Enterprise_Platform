@@ -27,17 +27,22 @@ from app.agents.request_parts import (
     required_notices,
     supported_query,
 )
+from app.agents.source_router import route_request_parts
 from app.agents.state import (
     Event,
     Node,
     OrchestrationRequest,
     OrchestrationResult,
     Outcome,
+    RetrievalTarget,
     WorkData,
     WorkflowState,
     merge_events,
 )
 from app.core.io_budget import BudgetExceeded, RunBudget, active_budget
+from app.documents.reranking import RerankerError
+from app.documents.retrieval import DocumentRetriever
+from app.documents.schemas import DocumentSearchRequest
 from app.generation.schemas import EvidenceSource, GenerationRequestPart
 from app.generation.service import (
     PART_PROMPT_VERSION,
@@ -60,6 +65,7 @@ class RunContext:
     generation: ResponseService
     budget: RunBudget
     filters: RetrievalFilters  # Trusted, already narrowed API access scope; never model-controlled.
+    document_retriever: DocumentRetriever | None = None
 
 
 def update(data: WorkData, **changes: Any) -> WorkData:
@@ -114,6 +120,7 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
         return terminal(
             update(data, request_parts=parts), "unsupported_request", outcome="escalated"
         )
+    retrieval_target, part_targets = route_request_parts(parts)
     intent = "general_support"
     for label, pattern in [
         ("billing", r"\b(invoice|refund|billing|payment)\b"),
@@ -132,6 +139,8 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
         intent=intent,
         urgency="urgent" if re.search(r"\b(urgent|outage)\b", query) else "normal",
         language=context.filters.language or "und",
+        retrieval_target=retrieval_target,
+        part_retrieval_targets=part_targets,
         reason="supported_request",
     )
 
@@ -147,8 +156,9 @@ def refined_query(query: str) -> str:
     ).strip()
 
 
-def retrieval(data: WorkData, context: RunContext) -> WorkData:
-    started = time.perf_counter()
+def _ticket_evidence(
+    data: WorkData, context: RunContext
+) -> tuple[list[EvidenceSource], dict[str, int], str, str]:
     result = context.store.search(
         RetrievalSearchRequest(
             query=data.query,
@@ -173,10 +183,64 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
         for hit in result.hits
         if payloads.get(hit.ticket_id, {}).get("split") == "retrieval"
     ]
+    return (
+        sources,
+        {hit.ticket_id: index for index, hit in enumerate(result.hits, 1)},
+        result.retrieval_mode,
+        result.collection,
+    )
+
+
+def _document_evidence(
+    data: WorkData, context: RunContext
+) -> tuple[list[EvidenceSource], dict[str, int], str, str]:
+    if context.document_retriever is None:
+        return [], {}, "hybrid_rrf_mmr_rerank", "support_documents_v2"
+    result = context.document_retriever.retrieve(
+        DocumentSearchRequest(query=data.query, top_k=data.request.top_k)
+    )
+    sources: list[EvidenceSource] = []
+    ranks: dict[str, int] = {}
+    for index, ranked in enumerate(result.ranked, 1):
+        candidate = ranked.candidate
+        citation_id = f"DOC:{candidate.chunk_id[:12]}"
+        ranks[citation_id] = index
+        sources.append(
+            EvidenceSource(
+                source_id="",
+                ticket_id=citation_id,
+                subject=candidate.title,
+                customer_query=(
+                    f"{candidate.source} | {candidate.section} | position {candidate.position}"
+                ),
+                resolution=candidate.text,
+            )
+        )
+    return sources, ranks, "hybrid_rrf_mmr_rerank", context.document_retriever.store.collection_name
+
+
+def retrieval(data: WorkData, context: RunContext) -> WorkData:
+    started = time.perf_counter()
+    sources: list[EvidenceSource] = []
+    ranks: dict[str, int] = {}
+    modes: list[str] = []
+    collections: list[str] = []
+    targets = (
+        ("ticket", "document") if data.retrieval_target == "both" else (data.retrieval_target,)
+    )
+    for source_target in targets:
+        if source_target == "ticket":
+            found, found_ranks, mode, collection = _ticket_evidence(data, context)
+        else:
+            found, found_ranks, mode, collection = _document_evidence(data, context)
+        sources.extend(found)
+        ranks.update(found_ranks)
+        modes.append(mode)
+        collections.append(collection)
     sources = bound_sources(sources, context.generation.settings.context_chars)
     issues: dict[str, set[str]] = {}
     for source in sources:
-        if len(source.customer_query) >= 20:
+        if not source.ticket_id.startswith("DOC:") and len(source.customer_query) >= 20:
             issues.setdefault(source.customer_query.casefold(), set()).add(
                 source.resolution.casefold()
             )
@@ -196,14 +260,15 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
     return update(
         data,
         sources=sources,
-        ranks={hit.ticket_id: i for i, hit in enumerate(result.hits, 1)},
+        ranks=ranks,
+        retrieval_targets_attempted=[*data.retrieval_targets_attempted, data.retrieval_target],
         context_version=data.context_version + 1,
         draft=None,
         draft_version=None,
         answered_part_ids=[],
         clarified_part_ids=[],
-        retrieval_mode=result.retrieval_mode,
-        collection=result.collection,
+        retrieval_mode="+".join(dict.fromkeys(modes)),
+        collection="+".join(dict.fromkeys(collections)),
         retrieval_ms=data.retrieval_ms + (time.perf_counter() - started) * 1000,
         next_node=target,
         outcome=outcome,
@@ -212,9 +277,42 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
     )
 
 
+def alternate_retrieval_target(data: WorkData, context: RunContext) -> RetrievalTarget | None:
+    """Return the one unused alternate corpus allowed by the recovery budget."""
+
+    attempted = set(data.retrieval_targets_attempted)
+    if (
+        data.retrieval_target == "ticket"
+        and context.document_retriever is not None
+        and "document" not in attempted
+    ):
+        return "document"
+    if data.retrieval_target == "document" and "ticket" not in attempted:
+        return "ticket"
+    return None
+
+
 def investigation(data: WorkData, context: RunContext) -> WorkData:
     if not can_investigate(data, context):
         return terminal(data, "investigation_exhausted")
+    alternate = alternate_retrieval_target(data, context)
+    if (
+        alternate is not None
+        and data.retrievals < context.settings.max_retrievals
+        and data.reason
+        in {
+            "no_usable_evidence",
+            "resolution_variance",
+            "model_abstained_recoverable",
+        }
+    ):
+        return update(
+            data,
+            retrieval_target=alternate,
+            investigations=1,
+            next_node="retrieval",
+            reason="alternate_source_recovery",
+        )
     # Only remove conversational boilerplate; never invent facts or relax filters.
     refined = refined_query(data.query)
     if (
@@ -264,7 +362,10 @@ def resolution(data: WorkData, context: RunContext) -> WorkData:
         draft.reason == "model_abstained"
         and can_investigate(data, context)
         and data.retrievals < context.settings.max_retrievals
-        and refined_query(data.query).casefold() != data.query.casefold()
+        and (
+            alternate_retrieval_target(data, context) is not None
+            or refined_query(data.query).casefold() != data.query.casefold()
+        )
     ):
         target = "investigation"
     result = update(
@@ -407,7 +508,7 @@ def wrapped(node: Node) -> Callable[..., Any]:
                 http_status=429,
                 retry_after=exc.retry_after,
             )
-        except (ProviderError, RetrievalError) as exc:
+        except (ProviderError, RetrievalError, RerankerError) as exc:
             reason = (
                 "provider_configuration"
                 if isinstance(exc, ProviderNotConfigured)
@@ -459,6 +560,7 @@ class Orchestrator:
         generation: ResponseService,
         *,
         trusted_filters: RetrievalFilters | None = None,
+        document_retriever: DocumentRetriever | None = None,
     ) -> tuple[OrchestrationResult, int]:
         started = time.perf_counter()
         query, redactions = redact_pii(request.query)
@@ -490,7 +592,12 @@ class Orchestrator:
             reads=self.settings.max_retrievals * 2,
         )
         context = RunContext(
-            self.settings, store, generation, budget, filters.model_copy(deep=True)
+            self.settings,
+            store,
+            generation,
+            budget,
+            filters.model_copy(deep=True),
+            document_retriever,
         )
         token = active_budget.set(budget)
         events: list[Event] = []
@@ -529,6 +636,7 @@ class Orchestrator:
             and data.draft is not None
             and data.qa_checks
             and all(data.qa_checks.values())
+            and all(not source.ticket_id.startswith("DOC:") for source in data.draft.sources)
         ):
             try:
                 proposal = build_knowledge_proposal(data.draft)

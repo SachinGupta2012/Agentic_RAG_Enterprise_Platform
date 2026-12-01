@@ -3,13 +3,14 @@
 ## Status
 
 Implemented through Phase 4. The backend is suitable for bounded development and evaluation. It is
-not yet production-ready because authenticated tenant isolation, durable workflow persistence, a
-frontend, and independent semantic-quality validation are not implemented.
+currently operated as a single-user system. Durable workflow persistence, a frontend, and completed
+independent semantic-quality validation remain outside the current milestone.
 
 ## Purpose
 
-The platform answers enterprise support questions from a historical ticket corpus while preserving
-evidence provenance and refusing to present unsupported statements as facts.
+The platform answers enterprise support questions from historical tickets or an isolated document
+corpus while preserving evidence provenance and refusing to present unsupported statements as
+facts.
 
 The design separates four concerns:
 
@@ -26,12 +27,16 @@ flowchart LR
     A --> O[Orchestration]
     A --> RAPI[Standalone retrieval]
     A --> GAPI[Standalone generation]
+    A --> DAPI[Document search and answers]
     O --> R[Qdrant retrieval]
     O --> G[LLM gateway]
     O --> Q[Structural QA]
     RAPI --> R
     GAPI --> R
     GAPI --> G
+    DAPI --> DR[Document retrieval and reranking]
+    DR --> DQ[(support_documents_v2)]
+    DAPI --> G
     Q --> OUT[Answer or terminal outcome]
     O -. after graph .-> K[Unreviewed knowledge proposal]
 ```
@@ -51,6 +56,7 @@ rebuild them and does not retrieve twice for one normal request.
 | Providers | `backend/app/providers/` | Groq, Gemini, and Cloudflare HTTP adapters |
 | Preprocessing | `backend/app/preprocessing/` | Importable cleaning, splitting, isolation, and export logic |
 | Evaluation | `backend/app/evaluation/` | Offline query, qrels, metrics, recovery, and human-review logic |
+| Documents | `backend/app/documents/` | Multi-format parsing, chunking, retrieval, reranking, and grounded answers |
 
 ## API surface
 
@@ -63,6 +69,9 @@ rebuild them and does not retrieve twice for one normal request.
 | `GET /api/v1/responses/providers` | Reports provider enablement and configuration state |
 | `POST /api/v1/responses/generate` | Performs standalone retrieval-backed grounded generation |
 | `POST /api/v1/orchestration/respond` | Runs the bounded Phase 4 workflow |
+| `GET /api/v1/documents/health` | Verifies the isolated document collection |
+| `POST /api/v1/documents/search` | Runs hybrid document retrieval, diversity selection, and reranking |
+| `POST /api/v1/documents/answer` | Returns a grounded answer with source-mapped inline citations |
 
 OpenAPI documentation is served by FastAPI at `/docs`.
 
@@ -83,14 +92,29 @@ request -> retrieval -> payload fetch -> bounded evidence -> selected provider -
 ### Orchestrated response
 
 ```text
-request -> Triage -> Retrieval -> Resolution -> QA -> answered
-                    |              |           |
-                    +-> Investigation <-------+
-                    +---------------------------> terminal outcome
+request -> Triage + deterministic source routing
+        -> ticket retrieval, document retrieval, or both
+        -> Resolution -> QA -> answered
+              |           |
+              +-> Investigation (one alternate-source or repair attempt)
+              +---------------------------------> terminal outcome
 ```
 
 Investigation is conditional and limited to one recovery episode. Escalation is an outcome, not a
 graph node. Knowledge proposals are generated only after the graph succeeds.
+
+### Document response
+
+```text
+question -> hybrid Qdrant candidates -> lexical MMR -> hosted reranker
+         -> bounded source context -> selected LLM -> verified quotations
+         -> server-rendered answer and cited snippets
+```
+
+The standalone document endpoints remain available. Phase 4 orchestration can also select ticket,
+document, or combined evidence without an additional LLM routing call. Explicit source signals are
+routed directly; ambiguous support requests retain the ticket-first behavior and may try documents
+once only when evidence is absent. Existing response shapes remain unchanged.
 
 ## Data boundaries
 
@@ -101,6 +125,8 @@ graph node. Knowledge proposals are generated only after the graph succeeds.
 | Evaluation split | Future independent evaluation only | Never |
 | Qdrant collection | Runtime dense/sparse vectors and ticket payloads | Yes |
 | `data/eval/` | Local offline evaluation artifacts | No |
+| `data/noisy_data/`, `data/true_data/` | Operator-supplied document sources | Ingestion only |
+| `support_documents_v2` | Current chunked document corpus | Document endpoints and routed orchestration |
 
 The evaluation split must never be embedded, indexed, used for prompt construction, or opened by
 routine validation.
@@ -113,17 +139,20 @@ historical experiment outputs after Qdrant has been provisioned.
 
 ## Quality status
 
-The latest local gate completed with 263 passing tests and 6 intentionally skipped live Qdrant
-contracts. Ruff, formatting, mypy, and whitespace checks passed. Live integrations remain opt-in.
+The live `support_documents_v2` collection contains 3,076 chunks from 63 readable files. Qdrant,
+Jina, Groq, routed orchestration, and Aiven Valkey connectivity have been explicitly validated.
+Routine automated tests still mock external services; live integrations remain opt-in.
 
 ## Current limitations
 
-- No authenticated tenant boundary is wired into the public deployment yet.
+- The supported deployment scope is single-user. Authentication and tenant isolation would be
+  required before exposing the service to multiple untrusted users.
 - Workflow and knowledge-proposal state are request-local and not durably persisted.
 - Structural QA proves schema, provenance, quotation, and request-part coverage—not general semantic
   correctness.
 - Request classification is deterministic and bounded by its reviewed patterns.
-- FlashRank or another cross-encoder reranker is not implemented.
+- Ticket retrieval has no cross-encoder reranker; the separate document path uses configurable Jina reranking.
+- Image-only PDFs are intentionally out of scope because OCR is not enabled.
 - Knowledge proposals cannot be published automatically.
 
 See [Known Gotchas](06_KNOWN_GOTCHAS.md) before changing runtime behavior.

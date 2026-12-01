@@ -10,7 +10,7 @@ nodes and one conditional recovery node.
 ```mermaid
 flowchart TD
     S([START]) --> T[Triage]
-    T -->|supported parts exist| R[Retrieval]
+    T -->|supported parts exist + source target| R[Retrieval]
     T -->|clarification or unsupported only| E([END])
     R -->|usable evidence| D[Resolution]
     R -->|bounded evidence gap| I[Investigation]
@@ -33,9 +33,9 @@ response node.
 
 | Node | Responsibility | External work |
 | --- | --- | --- |
-| Triage | Redact, partition request parts, classify policy handling, build supported-only query | None |
-| Retrieval | Search Qdrant and fetch bounded source payloads with trusted filters | Read-only Qdrant |
-| Investigation | Permit one deterministic query refinement or one structural repair | At most one bounded recovery episode |
+| Triage | Redact, partition request parts, classify policy handling, and route each supported part to ticket, document, or both | None |
+| Retrieval | Search the selected Qdrant collection(s), diversify/rerank documents, and normalize bounded evidence | Read-only Qdrant; Jina only for documents |
+| Investigation | Permit one alternate-source attempt, deterministic query refinement, or structural repair | At most one bounded recovery episode |
 | Resolution | Ask the selected provider to account for every supported request-part ID | One normal LLM generation call |
 | QA | Verify provenance, quotations, context identity, rendered answer, and request-part coverage | None |
 | Post-graph Knowledge | Build an unreviewed reuse proposal from a QA-passed response | No model call and no write |
@@ -64,6 +64,20 @@ Reviewed examples:
 
 The same policy applies to standalone requests and individual parts of mixed requests.
 
+## Source routing
+
+Source routing is deterministic and adds no LLM call:
+
+- explicit ticket, case, customer-report, or agent-response wording routes to tickets;
+- explicit manual, policy, runbook, guide, document, page, slide, or file-format wording routes to documents;
+- parts requiring both sources perform one bounded retrieval from each collection;
+- ambiguous support wording keeps the existing ticket-first behavior;
+- when the selected source returns no usable evidence, Investigation may try the other source once.
+
+The shared state records per-part targets and attempted targets so the graph cannot retrieve the same
+source twice during recovery. Mixed-source evidence is normalized into the existing grounded
+generation contract, and document-backed answers do not create ticket knowledge proposals.
+
 ## Shared state
 
 `WorkData` is the validated request-scoped state. It includes:
@@ -83,6 +97,7 @@ dependencies rather than model-controlled state.
 Investigation runs only when one of these conditions is recoverable within budget:
 
 - no usable evidence and deterministic normalization creates a materially different query;
+- no usable evidence and the alternate retrieval source has not been attempted;
 - evidence contains distinct resolution variance;
 - Resolution abstains and a materially different query is available;
 - QA rejects a structurally repairable draft and repair has not been used.
@@ -96,7 +111,7 @@ An answer is returned only when every QA check passes:
 
 - draft status and reason are valid;
 - provider, model, prompt, and context version are pinned;
-- every source maps to an original retrieved ticket;
+- every source maps exactly to original retrieved ticket or document evidence;
 - citations and quoted evidence are exact and bounded;
 - the rendered answer matches the validated claims;
 - every supported request part is answered or explicitly marked as lacking evidence;
@@ -131,5 +146,6 @@ Callers cannot raise these values in request payloads.
 
 ## Verification
 
-Routing, budgets, mixed requests, filters, retries, timeouts, and QA rejection are covered by
+Routing, source selection, alternate-source recovery, budgets, mixed requests, filters, retries,
+timeouts, and QA rejection are covered by
 `backend/tests/test_orchestration.py` and `backend/tests/test_request_parts_policy.py`.

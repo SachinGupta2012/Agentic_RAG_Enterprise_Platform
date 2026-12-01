@@ -40,6 +40,37 @@ silently expanding runtime limits.
 
 The configured dense dimension and vector names must match the existing collection exactly.
 
+## Document RAG
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DOCUMENT_NOISY_ROOT` | `data/noisy_data` | Noisy-source document root |
+| `DOCUMENT_TRUE_ROOT` | `data/true_data` | Trusted-source document root |
+| `DOCUMENT_COLLECTION` | `support_documents_v2` | Isolated document collection |
+| `DOCUMENT_CHUNK_TOKENS` | `800` | Token-aware chunk size |
+| `DOCUMENT_CHUNK_OVERLAP_TOKENS` | `100` | Adjacent chunk overlap |
+| `DOCUMENT_DENSE_TEXT_TOKENS` | `256` | MiniLM dense-input cap |
+| `DOCUMENT_CANDIDATE_K` | `20` | Hybrid candidates before diversity/reranking |
+| `DOCUMENT_TOP_K` | `5` | Default final result count |
+| `DOCUMENT_MMR_LAMBDA` | `0.7` | Relevance/diversity balance |
+| `DOCUMENT_MAX_FILE_BYTES` | `26214400` | Per-file parser limit |
+| `DOCUMENT_RERANKER_PROVIDER` | `jina` | Configured reranker implementation |
+| `DOCUMENT_RERANKER_MODEL` | `jina-reranker-v2-base-multilingual` | Hosted reranker model |
+| `DOCUMENT_RERANKER_URL` | Jina `/v1/rerank` | Reranker endpoint |
+| `DOCUMENT_RERANKER_TIMEOUT_SECONDS` | `30` | Reranker request timeout |
+| `DOCUMENT_RERANKER_MAX_ATTEMPTS` | `2` | Initial call plus one safe 502/503/504 retry |
+| `DOCUMENT_RERANKER_CACHE_TTL_SECONDS` | `300` | Successful process-local rerank cache lifetime |
+| `DOCUMENT_RERANKER_CACHE_MAX_ENTRIES` | `128` | Maximum process-local rerank cache entries |
+| `VALKEY_URL` / `REDIS_URL` | Empty | Optional shared Valkey/Redis-compatible rerank cache URL |
+| `DOCUMENT_VALKEY_KEY_PREFIX` | `support-rag` | Namespace for hashed rerank cache keys |
+| `DOCUMENT_VALKEY_SOCKET_TIMEOUT_SECONDS` | `2` | Shared-cache connect/read timeout |
+| `JINA_API_KEY` | Empty | Hosted reranker credential |
+
+Chunk size is validated between 800 and 1,200 tokens, overlap between 80 and 180 tokens, and overlap
+must remain smaller than chunk size. The document collection must differ from the ticket collection.
+The shared cache is fail-open and stores only hashed request keys plus result indices/scores; it
+never stores raw queries or chunks.
+
 ## Preprocessing
 
 | Variable | Default | Purpose |
@@ -130,6 +161,6 @@ The following variables are present for future phases but are not active runtime
 - `JWT_SECRET_KEY`, `JWT_ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES`,
   `REFRESH_TOKEN_EXPIRE_DAYS` — authentication is not implemented.
 - `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` — external tracing is not enabled.
-- `REDIS_URL` — Redis caching is not implemented.
+- `REDIS_URL` is an active compatibility alias for `VALKEY_URL`, not a reserved variable.
 
 Do not interpret configuration placeholders as implemented security or infrastructure.

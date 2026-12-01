@@ -1,0 +1,1263 @@
+{
+  "packet_version": "document-retrieval-review-v1",
+  "created_at": "2026-11-29T12:15:12.330844+00:00",
+  "collection": "support_documents_v2",
+  "top_k": 5,
+  "label_scale": {
+    "0": "not relevant",
+    "1": "partially relevant",
+    "2": "strong"
+  },
+  "frozen_before_review": true,
+  "uses_evaluation_data": false,
+  "review_status": "complete",
+  "reviewed_by": "project_owner",
+  "review_completed_on": "2026-11-29",
+  "cases": [
+    {
+      "case_id": "D01",
+      "query": "What components run on the Kubernetes master?",
+      "expected_source_hint": "architecture.pptx",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 2,
+          "2": 2,
+          "3": 1
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Project-owner review: candidates 1 and 2 are strong; candidate 3 is partial."
+      },
+      "latency_ms": 4710.23,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "c7e446cc-d5c2-5dd3-acab-45ac440d209b",
+          "score": 0.028542511,
+          "rerank_score": 0.80563217,
+          "source": "true_data/architecture.pptx",
+          "title": "Kubernetes",
+          "section": "Master Components",
+          "position": 10,
+          "chunk_index": 10,
+          "dataset_type": "true_data",
+          "snippet": "Master Components Kube-apiserver Etcd Kube-controller-manager Cloud-controller-manager Kube-scheduler"
+        },
+        {
+          "citation": 2,
+          "chunk_id": "57a25bc7-4510-56bb-84b4-92c8293adff6",
+          "score": 0.03201844,
+          "rerank_score": 0.71062827,
+          "source": "true_data/architecture.pptx",
+          "title": "Kubernetes",
+          "section": "Architecture Overview",
+          "position": 7,
+          "chunk_index": 7,
+          "dataset_type": "true_data",
+          "snippet": "Architecture Overview Masters - Acts as the primary control plane for Kubernetes. Masters are responsible at a minimum for running the API Server, scheduler, and cluster controller. They commonly also manage storing cluster state, cloud-provider specific components and other cluster essential services. Nodes - Are the \u2018workers\u2019 of a Kubernetes cluster. They run a minimal agent that manages the node itself, and are tasked with executing workloads as designated by the master."
+        },
+        {
+          "citation": 3,
+          "chunk_id": "35fea809-2ea0-5a61-96b3-68b7790edfb0",
+          "score": 0.030952383,
+          "rerank_score": 0.69180971,
+          "source": "true_data/architecture.pptx",
+          "title": "Kubernetes",
+          "section": "Kubernetes Concepts - Core",
+          "position": 27,
+          "chunk_index": 27,
+          "dataset_type": "true_data",
+          "snippet": "Kubernetes Concepts - Core Cluster - A collection of hosts that aggregate their available resources including cpu, ram, disk, and their devices into a usable pool. Master - The master(s) represent a collection of components that make up the control plane of Kubernetes. These components are responsible for all cluster decisions including both scheduling and responding to cluster events. Node - A single host, physical or virtual capable of running pods. A node is managed by the master(s), and at a minimum runs both kubelet and kube-proxy to be considered part of the cluster. Namespace - A logical cluster or environment. Primary method of dividing a cluster or scoping access."
+        },
+        {
+          "citation": 4,
+          "chunk_id": "7120ef4e-22c7-5bd8-b461-84db5f230a8f",
+          "score": 0.030330881,
+          "rerank_score": 0.65665823,
+          "source": "true_data/architecture.pptx",
+          "title": "Kubernetes",
+          "section": "Agenda",
+          "position": 2,
+          "chunk_index": 2,
+          "dataset_type": "true_data",
+          "snippet": "Agenda Introduction Who am I? What is Kubernetes? What does Kubernetes do? Architecture Master Components Node Components Additional Services Networking Concepts Core Workloads Network Storage Configuration Auth and Identity Behind the Scenes Deployment from Beginning to End"
+        },
+        {
+          "citation": 5,
+          "chunk_id": "6063d8fd-de57-5488-8556-749384a63d67",
+          "score": 0.028787259,
+          "rerank_score": 0.59549254,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Verifying Kubernetes Installation",
+          "position": 7,
+          "chunk_index": 5,
+          "dataset_type": "true_data",
+          "snippet": "Let's verify that our Kubernetes cluster is running correctly by checking the node status: kubectl get nodes You should see output similar to this: NAME STATUS ROLES AGE VERSION minikube Ready control-plane 1m v1.26.3 Also, check that the core Kubernetes components are running: kubectl get pods -n kube-system You should see several pods running, including components like kube-apiserver, kube-controller-manager, and others. Now that we have a running Kubernetes cluster, we're ready to create and monitor jobs."
+        }
+      ]
+    },
+    {
+      "case_id": "D02",
+      "query": "What role does kube-apiserver perform?",
+      "expected_source_hint": "architecture.pptx",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 2,
+          "2": 1,
+          "3": 1
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Project-owner review: candidate 1 is strong; candidates 2 and 3 are partial."
+      },
+      "latency_ms": 1951.56,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "f3671cd8-d18e-5c18-8c59-f3844848cdd2",
+          "score": 0.032539684,
+          "rerank_score": 0.71303219,
+          "source": "true_data/architecture.pptx",
+          "title": "Kubernetes",
+          "section": "kube-apiserver",
+          "position": 11,
+          "chunk_index": 11,
+          "dataset_type": "true_data",
+          "snippet": "kube-apiserver The apiserver provides a forward facing REST interface into the kubernetes control plane and datastore. All clients, including nodes, users and other applications interact with kubernetes strictly through the API Server. It is the true core of Kubernetes acting as the gatekeeper to the cluster by handling authentication and authorization, request validation, mutation, and admission control in addition to being the front-end to the backing datastore."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "4c95ad21-8e8d-5a27-b72f-4a62cc0fa1af",
+          "score": 0.029386532,
+          "rerank_score": 0.60252941,
+          "source": "true_data/architecture.pptx",
+          "title": "Kubernetes",
+          "section": "Kubelet - PodSync",
+          "position": 62,
+          "chunk_index": 60,
+          "dataset_type": "true_data",
+          "snippet": "Kubelet - PodSync The kubelet daemon on every node polls the apiserver filtering for pods matching its own \u2018NodeName\u2019; checking its current state with the desired state published through the apiserver. Kubelet will then move through a series of internal processes to prepare the pod environment. This includes pulling secrets, provisioning storage, applying AppArmor profiles and other various scaffolding. During this period, it will asynchronously be POST\u2019ing the \u2018PodStatus\u2019 to the apiserver through the standard apiserver request loop."
+        },
+        {
+          "citation": 3,
+          "chunk_id": "b740dd10-e967-57e1-825a-f42f67c1a821",
+          "score": 0.031009614,
+          "rerank_score": 0.55929005,
+          "source": "true_data/architecture.pptx",
+          "title": "Kubernetes",
+          "section": "kube-controller-manager",
+          "position": 13,
+          "chunk_index": 13,
+          "dataset_type": "true_data",
+          "snippet": "kube-controller-manager The controller-manager is the primary daemon that manages all core component control loops. It monitors the cluster state via the apiserver and steers the cluster towards the desired state. List of core controllers: [URL_REDACTED]"
+        },
+        {
+          "citation": 4,
+          "chunk_id": "24376c18-56ba-571c-ae71-0d316d0f9c03",
+          "score": 0.02847471,
+          "rerank_score": 0.52658623,
+          "source": "true_data/architecture.pptx",
+          "title": "Kubernetes",
+          "section": "APIserver Request Loop",
+          "position": 57,
+          "chunk_index": 56,
+          "dataset_type": "true_data",
+          "snippet": "APIserver Request Loop Kubectl authenticates to apiserver via x509, jwt, http auth proxy, other plugins, or http-basic auth. Authorization iterates over available AuthZ sources: Node, ABAC, RBAC, or webhook. AdmissionControl checks resource quotas, other security related checks etc. Request is stored in etcd. Initializers are given opportunity to mutate request before the object is published. Request is published on apiserver."
+        },
+        {
+          "citation": 5,
+          "chunk_id": "c7e446cc-d5c2-5dd3-acab-45ac440d209b",
+          "score": 0.030886196,
+          "rerank_score": 0.51281458,
+          "source": "true_data/architecture.pptx",
+          "title": "Kubernetes",
+          "section": "Master Components",
+          "position": 10,
+          "chunk_index": 10,
+          "dataset_type": "true_data",
+          "snippet": "Master Components Kube-apiserver Etcd Kube-controller-manager Cloud-controller-manager Kube-scheduler"
+        }
+      ]
+    },
+    {
+      "case_id": "D03",
+      "query": "Which restart policy should a Kubernetes Job use?",
+      "expected_source_hint": "cronjobs.docx",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 2,
+          "2": 1,
+          "3": 1
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Candidate 3 demonstrates restartPolicy: Never, making it partially relevant."
+      },
+      "latency_ms": 2155.89,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "d8d84d4b-a107-5c5a-b295-e04d1aee7452",
+          "score": 0.032291666,
+          "rerank_score": 0.74017441,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "1. Restart Policy Requirements",
+          "position": 7,
+          "chunk_index": 3,
+          "dataset_type": "true_data",
+          "snippet": "Jobs have strict requirements for Pod restart policies: OnFailure: Kubelet restarts the container within the same Pod if it crashes. Never: Entire Pod is marked as failed, Job controller creates a new Pod. Always: Not allowed (would prevent Pod from ever completing)."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "ec1dbe7c-4827-5a28-ba0f-55bf24a30efc",
+          "score": 0.02393018,
+          "rerank_score": 0.70901912,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "3. Serverless Job Execution",
+          "position": 72,
+          "chunk_index": 55,
+          "dataset_type": "true_data",
+          "snippet": "# Virtual Kubelet for serverless job execution apiVersion: batch/v1 kind: Job metadata: name: serverless-processing spec: template: spec: # Use virtual kubelet for serverless execution nodeSelector: type: virtual-kubelet kubernetes.io/hostname: virtual-kubelet-azure-aci # Serverless-optimized tolerations tolerations: - key: virtual-kubelet.io/provider operator: Exists - key: azure.com/aci effect: NoSchedule containers: - name: serverless-worker image: my-app:serverless-optimized resources: requests: cpu: 1000m memory: 2Gi limits: cpu: 4000m memory: 8Gi # Fast startup configuration imagePullPolicy: Always # Optimized for serverless billing env: - name: EXECUTION_MODE value: \"serverless\" - name: OPTIMIZE_FOR_COST value: \"true\" restartPolicy: Never # Serverless-friendly timeouts activeDeadlineSeconds: 1800 # 30 minutes ttlSecondsAfterFinished: 600 # Clean up quickly"
+        },
+        {
+          "citation": 3,
+          "chunk_id": "6694a4a8-4ec2-58a7-ae0f-d98ce6afe6fd",
+          "score": 0.02369863,
+          "rerank_score": 0.63431686,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Viewing Logs of Completed Jobs",
+          "position": 20,
+          "chunk_index": 18,
+          "dataset_type": "true_data",
+          "snippet": "One of the advantages of Kubernetes jobs is that you can view the logs even after the job has completed. This is very useful for debugging and auditing purposes. Let's create a job that will fail, so we can see how to debug it: cd ~/project nano failed-job.yaml Copy and paste the following YAML content: apiVersion: batch/v1 kind: Job metadata: name: failed-job spec: template: spec: containers: - name: failed image: busybox:1.28 command: [\"sh\", \"-c\", 'echo \"Attempting task...\" && exit 1'] restartPolicy: Never backoffLimit: 2 This job will always exit with status code 1, which indicates failure. Save the file and exit nano, then create the job: kubectl apply -f failed-job.yaml Wait a few moments for the job to attempt and fail a few times (up to the backoff limit). Then check its status: kubectl get jobs failed-job You should see that it shows 0/1 completions and has reached the..."
+        },
+        {
+          "citation": 4,
+          "chunk_id": "ba4e5ab6-6735-53cc-9e12-3667900a8d44",
+          "score": 0.03306011,
+          "rerank_score": 0.62977463,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Creating a Job Configuration File",
+          "position": 10,
+          "chunk_index": 8,
+          "dataset_type": "true_data",
+          "snippet": "Let's create a simple job configuration file. Open a terminal and create a new file called hello-job.yaml in your project directory: cd ~/project nano hello-job.yaml Copy and paste the following YAML content into the file: apiVersion: batch/v1 kind: Job metadata: name: hello-job spec: template: spec: containers: - name: hello image: busybox:1.28 command: [\"sh\", \"-c\", 'echo \"Hello, Kubernetes!\" && sleep 5'] restartPolicy: Never backoffLimit: 4 This configuration defines a job named hello-job that: Uses the busybox:1.28 container image Runs a command that prints \"Hello, Kubernetes!\" and then sleeps for 5 seconds Has a restart policy of Never, meaning it won't restart after completion Has a backoffLimit of 4, meaning it will retry up to 4 times if it fails Save the file by pressing Ctrl+O, then Enter, and exit nano with Ctrl+X."
+        },
+        {
+          "citation": 5,
+          "chunk_id": "23184610-abf4-5ba5-a5fe-af0fcda67e2c",
+          "score": 0.020410266,
+          "rerank_score": 0.54407477,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Understanding Job Status",
+          "position": 15,
+          "chunk_index": 13,
+          "dataset_type": "true_data",
+          "snippet": "A job can have several statuses: Active: The job is still running Completed: The job has completed successfully Failed: The job has failed after reaching its backoff limit Let's check if our job's pod has completed: kubectl get pods You should see something like: NAME READY STATUS RESTARTS AGE hello-job-abcd1 0/1 Completed 0 1m The STATUS column shows Completed, indicating that our job ran successfully."
+        }
+      ]
+    },
+    {
+      "case_id": "D04",
+      "query": "How do completions and parallelism differ for Kubernetes Jobs?",
+      "expected_source_hint": "cronjobs.docx",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 2,
+          "2": 1,
+          "3": 1
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Candidates 2 and 3 provide configuration examples but do not explicitly explain the difference."
+      },
+      "latency_ms": 2090.89,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "0476692d-1ed2-58e6-8090-6c1a9d04adc5",
+          "score": 0.032522473,
+          "rerank_score": 0.64422512,
+          "source": "true_data/architecture.pptx",
+          "title": "Kubernetes",
+          "section": "Jobs",
+          "position": 37,
+          "chunk_index": 37,
+          "dataset_type": "true_data",
+          "snippet": "Jobs Number of pod executions can be controlled via spec.completions Jobs can be parallelized using spec.parallelism Jobs and Pods are NOT automatically cleaned up after a job has completed."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "232b2889-20c6-5d8a-98a0-f73bcaaf9649",
+          "score": 0.03175403,
+          "rerank_score": 0.6315943,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "3. Parallel Processing Patterns",
+          "position": 42,
+          "chunk_index": 30,
+          "dataset_type": "true_data",
+          "snippet": "# Pattern 1: Fixed work distribution apiVersion: batch/v1 kind: Job metadata: name: parallel-processing spec: completions: 10 parallelism: 3 completionMode: Indexed template: spec: containers: - name: worker image: my-app:latest command: - sh - -c - | START_INDEX=$((JOB_COMPLETION_INDEX * 1000)) END_INDEX=$(((JOB_COMPLETION_INDEX + 1) * 1000 - 1)) ./process-data --start=$START_INDEX --end=$END_INDEX"
+        },
+        {
+          "citation": 3,
+          "chunk_id": "6e0451d7-64d1-553b-95a3-8622626d34b3",
+          "score": 0.028219396,
+          "rerank_score": 0.62886339,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "Indexed Mode",
+          "position": 16,
+          "chunk_index": 10,
+          "dataset_type": "true_data",
+          "snippet": "Each Pod gets a unique completion index: spec: completionMode: Indexed completions: 3 parallelism: 2 template: spec: containers: - name: worker image: alpine:latest command: - sh - -c - | echo \"Processing index: $JOB_COMPLETION_INDEX\" # Process specific data slice based on index NonIndexed vs Indexed Comparison"
+        },
+        {
+          "citation": 4,
+          "chunk_id": "b7d611e6-37aa-50fd-b156-73b348d7647d",
+          "score": 0.028042844,
+          "rerank_score": 0.55712259,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Getting Detailed Job Information",
+          "position": 14,
+          "chunk_index": 12,
+          "dataset_type": "true_data",
+          "snippet": "To get more detailed information about a job, use the describe command: kubectl describe job hello-job This command provides extensive information about the job, including: Labels and annotations Selector details Parallelism and completion requirements Pod statuses Events related to the job Look for the Events section at the bottom, which shows important events like pod creation and completion."
+        },
+        {
+          "citation": 5,
+          "chunk_id": "f43a2ac0-8a46-5a0c-8da3-dbb70617e68a",
+          "score": 0.029211087,
+          "rerank_score": 0.54673815,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "4. Jobs Taking Too Long",
+          "position": 38,
+          "chunk_index": 27,
+          "dataset_type": "true_data",
+          "snippet": "Symptoms: Jobs running longer than expected Solutions: # Set active deadline spec: activeDeadlineSeconds: 3600 # Kill job after 1 hour # Increase parallelism for parallelizable workloads spec: parallelism: 5 completions: 10 # Use faster nodes with node affinity spec: template: spec: affinity: nodeAffinity: requiredDuringSchedulingIgnoredDuringExecution: nodeSelectorTerms: - matchExpressions: - key: node-type operator: In values: [\"high-performance\"]"
+        }
+      ]
+    },
+    {
+      "case_id": "D05",
+      "query": "How is a Kubernetes CronJob schedule configured?",
+      "expected_source_hint": "cronjobs.docx",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 2,
+          "2": 2,
+          "3": 2
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Candidate 2 directly explains schedule syntax, valid expressions, and timezone configuration."
+      },
+      "latency_ms": 2382.29,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "05c97953-dd6d-5900-bf9a-c770da687cd8",
+          "score": 0.031778056,
+          "rerank_score": 0.85488468,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Creating a CronJob for Scheduled Execution",
+          "position": 26,
+          "chunk_index": 24,
+          "dataset_type": "true_data",
+          "snippet": "For tasks that need to run on a schedule, Kubernetes provides CronJobs. Let's create a simple CronJob: cd ~/project nano simple-cronjob.yaml Copy and paste the following YAML content: apiVersion: batch/v1 kind: CronJob metadata: name: simple-cronjob spec: schedule: \"*/1 * * * *\" ## Run every minute jobTemplate: spec: template: spec: containers: - name: hello image: busybox:1.28 command: [\"sh\", \"-c\", 'date; echo \"Hello from CronJob\"'] restartPolicy: Never Save the file and exit nano, then create the CronJob: kubectl apply -f simple-cronjob.yaml Check that the CronJob was created: kubectl get cronjobs You should see output similar to: NAME SCHEDULE SUSPEND ACTIVE LAST SCHEDULE AGE simple-cronjob */1 * * * * False 0 <none> 10s Wait a minute or two, then check for jobs created by the CronJob: kubectl get jobs You should see jobs with names like simple-cronjob-<timestamp>. To view the logs..."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "18c71dae-2216-573a-bad6-76edd4ebd8d1",
+          "score": 0.028445512,
+          "rerank_score": 0.7193836,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "2. CronJob Not Creating Jobs",
+          "position": 36,
+          "chunk_index": 25,
+          "dataset_type": "true_data",
+          "snippet": "Symptoms: CronJob exists but no Jobs are created CronJob Troubleshooting Flowchart Diagnostic Steps: # Check CronJob status kubectl describe cronjob <cronjob-name> # Verify schedule syntax # Use online cron expression testers # Check controller manager logs kubectl logs -n kube-system deployment/kube-controller-manager Common Issues: # Issue: Invalid cron expression schedule: \"60 * * * *\" # Invalid - minute must be 0-59 # Fix: Correct expression schedule: \"0 * * * *\" # Every hour at minute 0 # Issue: Timezone problems schedule: \"0 9 * * *\" # Runs at 9 AM in cluster timezone # Fix: Specify timezone spec: timeZone: \"America/New_York\" schedule: \"0 9 * * *\" # Runs at 9 AM Eastern Time"
+        },
+        {
+          "citation": 3,
+          "chunk_id": "778cfb91-58d7-5440-a206-427b17bf845b",
+          "score": 0.02612066,
+          "rerank_score": 0.62886339,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "2. Schedule Optimization for Cost Savings",
+          "position": 63,
+          "chunk_index": 47,
+          "dataset_type": "true_data",
+          "snippet": "# Run during off-peak hours for cost savings apiVersion: batch/v1 kind: CronJob metadata: name: cost-effective-processing spec: # Run during off-peak hours (2-4 AM) schedule: \"0 2 * * *\" timeZone: \"UTC\" jobTemplate: spec: template: spec: # Prefer preemptible/spot instances affinity: nodeAffinity: preferredDuringSchedulingIgnoredDuringExecution: - weight: 100 preference: matchExpressions: - key: node-lifecycle operator: In values: [\"spot\", \"preemptible\"] containers: - name: batch-processor image: my-app:latest # Use burstable QoS for cost efficiency resources: requests: cpu: 500m memory: 1Gi limits: cpu: 2000m memory: 4Gi restartPolicy: OnFailure # Quick cleanup to minimize costs ttlSecondsAfterFinished: 3600 # Clean up after 1 hour # Minimal history for cost savings successfulJobsHistoryLimit: 1 failedJobsHistoryLimit: 2"
+        },
+        {
+          "citation": 4,
+          "chunk_id": "d06cf636-6a7b-5b82-84fb-abc9e14350e3",
+          "score": 0.024826363,
+          "rerank_score": 0.62703818,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "1. Audit Logging",
+          "position": 66,
+          "chunk_index": 50,
+          "dataset_type": "true_data",
+          "snippet": "# Enhanced logging for compliance apiVersion: batch/v1 kind: CronJob metadata: name: compliance-report-job labels: compliance-required: \"true\" data-classification: \"sensitive\" spec: schedule: \"0 0 1 * *\" # Monthly jobTemplate: metadata: labels: compliance-required: \"true\" audit-log: \"enabled\" spec: template: spec: containers: - name: compliance-reporter image: compliance-tools:v2.1.0 command: - sh - -c - | # Enhanced logging for audit trail echo \"$(date -Iseconds) [AUDIT] Job started by: ${KUBERNETES_SERVICE_ACCOUNT}\" echo \"$(date -Iseconds) [AUDIT] Processing compliance data for period: $(date -d 'last month' +%Y-%m)\" # Generate compliance report ./generate-compliance-report --period=last-month --format=json if [ $? -eq 0 ]; then echo \"$(date -Iseconds) [AUDIT] Compliance report generated successfully\" # Store audit record kubectl create configmap \"compliance-audit-$(date +%Y%m)\" \\..."
+        },
+        {
+          "citation": 5,
+          "chunk_id": "36f05c06-f13a-5a20-b644-8f74d6a4df7e",
+          "score": 0.02334683,
+          "rerank_score": 0.62520927,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "1. Job State Backup",
+          "position": 58,
+          "chunk_index": 42,
+          "dataset_type": "true_data",
+          "snippet": "# Backup CronJob definitions apiVersion: batch/v1 kind: CronJob metadata: name: backup-job-definitions spec: schedule: \"0 6 * * *\" # Daily at 6 AM jobTemplate: spec: template: spec: serviceAccountName: backup-sa containers: - name: backup-tool image: bitnami/kubectl:latest command: - sh - -c - | # Create backup directory with timestamp BACKUP_DATE=$(date +%Y%m%d-%H%M%S) mkdir -p /backup/$BACKUP_DATE # Backup all CronJobs kubectl get cronjobs --all-namespaces -o yaml > /backup/$BACKUP_DATE/cronjobs.yaml # Backup all Jobs (recent ones) kubectl get jobs --all-namespaces --field-selector=status.completionTime>$(date -d '7 days ago' -Iseconds) -o yaml > /backup/$BACKUP_DATE/recent-jobs.yaml # Backup ConfigMaps and Secrets used by jobs kubectl get configmaps,secrets --all-namespaces -l component=batch-job -o yaml > /backup/$BACKUP_DATE/job-configs.yaml # Upload to cloud storage aws s3 cp..."
+        }
+      ]
+    },
+    {
+      "case_id": "D06",
+      "query": "How can I create a Databricks job with the CLI?",
+      "expected_source_hint": "job_management.html",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 1,
+          "2": 2,
+          "3": 1
+        },
+        "best_citation": 2,
+        "should_answer": true,
+        "notes": "Project-owner review: candidate 2 is strong; candidates 1 and 3 are partial."
+      },
+      "latency_ms": 2273.69,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "178ffae0-1949-5e55-a37a-bfb8d8837449",
+          "score": 0.032522473,
+          "rerank_score": 0.78923368,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "View jobs as code",
+          "position": 12,
+          "chunk_index": 11,
+          "dataset_type": "true_data",
+          "snippet": "From the Databricks workspace you can view the JSON, YAML, or Python representation of a job. In your Databricks workspace's sidebar, click Jobs & Pipelines and select a job. In your Databricks workspace's sidebar, click Jobs & Pipelines and select a job. Click the kebab to the left of the Run now button, then click View as code : Click the kebab to the left of the Run now button, then click View as code : Click YAML , Python , or JSON to view the job as code in that language. For YAML, click Copy , then paste the code directly into Databricks Asset Bundles configuration *.yaml files to include the existing job in a bundle. For Python, choose Databricks SDK or Databricks Asset Bundles , then click Copy . The Python code for the SDK can be used to create the job in notebooks or locally when using the Databricks Python SDK . The Python code for bundles can be used to include the job in a..."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "69bd7e10-bd20-58be-910a-d69ec5e4308c",
+          "score": 0.03226646,
+          "rerank_score": 0.78530854,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "Example: Create a job using the CLI",
+          "position": 6,
+          "chunk_index": 5,
+          "dataset_type": "true_data",
+          "snippet": "The following example uses the Databricks CLI to create a job. This job contains a single job task that runs the specified notebook. Copy and paste the following JSON into a file. You can access the JSON format of any existing job by selecting the View JSON option from the job page UI. { \"name\": \"My hello notebook job\", \"tasks\": [ { \"task_key\": \"my_hello_notebook_task\", \"notebook_task\": { \"notebook_path\": \"/Workspace/Users/[EMAIL_REDACTED]/hello\", \"source\": \"WORKSPACE\" } } ] } Run the following command, replacing <file-path> with the path and name of the file that you just created. databricks jobs create --json @<file-path>"
+        },
+        {
+          "citation": 3,
+          "chunk_id": "7ec59d91-0b63-5372-bdc8-335072d4886f",
+          "score": 0.030309988,
+          "rerank_score": 0.76207012,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "Compare tools",
+          "position": 3,
+          "chunk_index": 2,
+          "dataset_type": "true_data",
+          "snippet": "The following table compares the Databricks CLI, the Databricks SDKs, and the REST API for programmatically creating and managing jobs. To learn about all available developer tools, see Local development tools . Databricks CLI Access Databricks functionality using the Databricks command-line interface (CLI), which wraps the REST API. Use the CLI for one-off tasks such as experimentation, shell scripting, and invoking the REST API directly. Databricks SDKs Develop applications and create custom Databricks workflows using a Databricks SDK, available for Python, Java, Go, or R. Instead of sending REST API calls directly using curl or Postman, you can use an SDK to interact with Databricks. Databricks REST API If none of the above options work for your specific use case, you can use the Databricks REST API directly. Use the REST API directly for use cases such as automating processes where..."
+        },
+        {
+          "citation": 4,
+          "chunk_id": "36e679bb-defc-5ea0-9496-2dce0edd0c6e",
+          "score": 0.031009614,
+          "rerank_score": 0.74316794,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "Run a job using the CLI",
+          "position": 7,
+          "chunk_index": 6,
+          "dataset_type": "true_data",
+          "snippet": "There are three ways to run your job when using the command line. Scheduled . If the job definition (in JSON) includes a schedule, then the job will automatically run on the schedule. Trigger with run-now . The databricks jobs run-now CLI command triggers a run for a job that you have already created. Trigger with submit . The databricks jobs submit CLI command takes a job definition and triggers a run for the job. With submit , the job is not saved, and isn't visible in the UI. It runs once, and when it is done, it no longer exists as a job. With submit , the job is not saved, and isn't visible in the UI. It runs once, and when it is done, it no longer exists as a job."
+        },
+        {
+          "citation": 5,
+          "chunk_id": "48b08d85-90b1-5d60-9864-81e73e6c00ae",
+          "score": 0.033333335,
+          "rerank_score": 0.70089483,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "Get started with the Databricks CLI",
+          "position": 4,
+          "chunk_index": 3,
+          "dataset_type": "true_data",
+          "snippet": "To install and configure authentication for the Databricks CLI, see Install or update the Databricks CLI and Authentication for the Databricks CLI . The Databricks CLI has command groups for Databricks features, including one for jobs, that contain a set of related commands. The jobs command group enables you to manage your jobs and job runs with actions such as create , delete , and get . Because the CLI wraps the Databricks REST API, most CLI commands map to a REST API request. For example, databricks jobs get maps to GET/api/2.2/jobs/get . To output more detailed usage and syntax information for the jobs command group, use the -h flag: databricks jobs -h databricks jobs <command-name> -h databricks jobs <command-name> <subcommand-name> -h"
+        }
+      ]
+    },
+    {
+      "case_id": "D07",
+      "query": "How can I run a Databricks job with the Python SDK?",
+      "expected_source_hint": "job_management.html",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 1,
+          "2": 1,
+          "3": 0
+        },
+        "best_citation": 2,
+        "should_answer": false,
+        "notes": "Candidate 2 explains job creation using the Python SDK, not how to trigger a job run. The visible snippet does not establish the requested procedure."
+      },
+      "latency_ms": 3161.14,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "178ffae0-1949-5e55-a37a-bfb8d8837449",
+          "score": 0.032795697,
+          "rerank_score": 0.81523252,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "View jobs as code",
+          "position": 12,
+          "chunk_index": 11,
+          "dataset_type": "true_data",
+          "snippet": "From the Databricks workspace you can view the JSON, YAML, or Python representation of a job. In your Databricks workspace's sidebar, click Jobs & Pipelines and select a job. In your Databricks workspace's sidebar, click Jobs & Pipelines and select a job. Click the kebab to the left of the Run now button, then click View as code : Click the kebab to the left of the Run now button, then click View as code : Click YAML , Python , or JSON to view the job as code in that language. For YAML, click Copy , then paste the code directly into Databricks Asset Bundles configuration *.yaml files to include the existing job in a bundle. For Python, choose Databricks SDK or Databricks Asset Bundles , then click Copy . The Python code for the SDK can be used to create the job in notebooks or locally when using the Databricks Python SDK . The Python code for bundles can be used to include the job in a..."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "bd8dd076-6794-5ebf-a350-465f6ef2ab8f",
+          "score": 0.032786883,
+          "rerank_score": 0.79438496,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "Example: Create a job using the Python SDK",
+          "position": 9,
+          "chunk_index": 8,
+          "dataset_type": "true_data",
+          "snippet": "The following example notebook code creates a job that runs an existing notebook. It retrieves the existing notebook's path and related job settings with prompts. First, make sure that the correct version of the SDK has been installed: %pip install --upgrade databricks-sdk==0.74.0 %restart_python Next, to create a job with a notebook task, run the following, answering the prompts: from databricks.sdk.service.jobs import JobSettings as Job from databricks.sdk import WorkspaceClient job_name = input(\"Provide a short name for the job, for example, my-job: \") notebook_path = input(\"Provide the workspace path of the notebook to run, for example, /Users/[EMAIL_REDACTED]/my-notebook: \") task_key = input(\"Provide a unique key to apply to the job's tasks, for example, my-key: \") test_sdk = Job.from_dict( { \"name\": job_name , \"tasks\": [ { \"task_key\": task_key, \"notebook_task\": { \"notebook_path\"..."
+        },
+        {
+          "citation": 3,
+          "chunk_id": "69bd7e10-bd20-58be-910a-d69ec5e4308c",
+          "score": 0.0305789,
+          "rerank_score": 0.75055277,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "Example: Create a job using the CLI",
+          "position": 6,
+          "chunk_index": 5,
+          "dataset_type": "true_data",
+          "snippet": "The following example uses the Databricks CLI to create a job. This job contains a single job task that runs the specified notebook. Copy and paste the following JSON into a file. You can access the JSON format of any existing job by selecting the View JSON option from the job page UI. { \"name\": \"My hello notebook job\", \"tasks\": [ { \"task_key\": \"my_hello_notebook_task\", \"notebook_task\": { \"notebook_path\": \"/Workspace/Users/[EMAIL_REDACTED]/hello\", \"source\": \"WORKSPACE\" } } ] } Run the following command, replacing <file-path> with the path and name of the file that you just created. databricks jobs create --json @<file-path>"
+        },
+        {
+          "citation": 4,
+          "chunk_id": "c5f1ccc9-5960-5c89-a657-81e241c49a8a",
+          "score": 0.032795697,
+          "rerank_score": 0.74465632,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "Get started with the Databricks SDK",
+          "position": 8,
+          "chunk_index": 7,
+          "dataset_type": "true_data",
+          "snippet": "Databricks provides SDKs that allow you to automate operations using popular programming languages such as Python, Java, and Go. This section shows you how to get started using the Python SDK to create and manage jobs on Databricks. You can use the Databricks SDK from your Databricks notebook or from your local development machine. If you are using your local development machine, ensure you first complete Get started with the Databricks SDK for Python ."
+        },
+        {
+          "citation": 5,
+          "chunk_id": "36e679bb-defc-5ea0-9496-2dce0edd0c6e",
+          "score": 0.030330881,
+          "rerank_score": 0.72642559,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "Run a job using the CLI",
+          "position": 7,
+          "chunk_index": 6,
+          "dataset_type": "true_data",
+          "snippet": "There are three ways to run your job when using the command line. Scheduled . If the job definition (in JSON) includes a schedule, then the job will automatically run on the schedule. Trigger with run-now . The databricks jobs run-now CLI command triggers a run for a job that you have already created. Trigger with submit . The databricks jobs submit CLI command takes a job definition and triggers a run for the job. With submit , the job is not saved, and isn't visible in the UI. It runs once, and when it is done, it no longer exists as a job. With submit , the job is not saved, and isn't visible in the UI. It runs once, and when it is done, it no longer exists as a job."
+        }
+      ]
+    },
+    {
+      "case_id": "D08",
+      "query": "Which command shows Kubernetes Job status?",
+      "expected_source_hint": "monitor_job.docx",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 2,
+          "2": 1,
+          "3": 0
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Project-owner review: candidate 1 is strong, candidate 2 is partial, and candidate 3 is not relevant."
+      },
+      "latency_ms": 4442.65,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "f466f0e2-3e33-5508-9cbc-79b6e101586c",
+          "score": 0.033333335,
+          "rerank_score": 0.79310596,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Checking Job Status with kubectl",
+          "position": 13,
+          "chunk_index": 11,
+          "dataset_type": "true_data",
+          "snippet": "The primary tool for monitoring Kubernetes resources is kubectl. Let's use it to check the status of our job: kubectl get jobs You should see output similar to this: NAME COMPLETIONS DURATION AGE hello-job 1/1 10s 30s This output shows: NAME: The name of the job COMPLETIONS: The number of completed pods / desired completions DURATION: How long the job took to run AGE: How long since the job was created If your job shows 0/1 under COMPLETIONS, it might still be running or has failed. Wait a few seconds and run the command again."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "23184610-abf4-5ba5-a5fe-af0fcda67e2c",
+          "score": 0.030414745,
+          "rerank_score": 0.77321637,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Understanding Job Status",
+          "position": 15,
+          "chunk_index": 13,
+          "dataset_type": "true_data",
+          "snippet": "A job can have several statuses: Active: The job is still running Completed: The job has completed successfully Failed: The job has failed after reaching its backoff limit Let's check if our job's pod has completed: kubectl get pods You should see something like: NAME READY STATUS RESTARTS AGE hello-job-abcd1 0/1 Completed 0 1m The STATUS column shows Completed, indicating that our job ran successfully."
+        },
+        {
+          "citation": 3,
+          "chunk_id": "de56e56e-cc16-542d-ad1c-7fb1e1816c99",
+          "score": 0.030477948,
+          "rerank_score": 0.74017441,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Creating the Job",
+          "position": 11,
+          "chunk_index": 9,
+          "dataset_type": "true_data",
+          "snippet": "Now let's create the job in our Kubernetes cluster: kubectl apply -f hello-job.yaml You should see the output: job.batch/hello-job created Congratulations! You've just created your first Kubernetes job. In the next step, we'll learn how to monitor its status."
+        },
+        {
+          "citation": 4,
+          "chunk_id": "e80d3957-bbc4-5eb0-9828-24c599496f05",
+          "score": 0.031054404,
+          "rerank_score": 0.71701187,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Using JSONPath for Custom Output",
+          "position": 25,
+          "chunk_index": 23,
+          "dataset_type": "true_data",
+          "snippet": "Kubernetes allows you to use JSONPath to extract specific fields from the output of kubectl commands. This is useful for focusing on particular aspects of your jobs: kubectl get job labeled-job -o jsonpath='{.status.succeeded}' This command will output the number of succeeded pods for the labeled-job. To get the creation time of a job: kubectl get job labeled-job -o jsonpath='{.metadata.creationTimestamp}'"
+        },
+        {
+          "citation": 5,
+          "chunk_id": "83842991-2187-579e-bc2c-faae7246eff7",
+          "score": 0.02830941,
+          "rerank_score": 0.71462798,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Creating a Job That Takes Longer",
+          "position": 16,
+          "chunk_index": 14,
+          "dataset_type": "true_data",
+          "snippet": "Let's create another job that will take longer to complete so we can observe it in the Active state: cd ~/project nano long-job.yaml Copy and paste the following YAML content: apiVersion: batch/v1 kind: Job metadata: name: long-job spec: template: spec: containers: - name: long image: busybox:1.28 command: [ \"sh\", \"-c\", 'echo \"Starting long job...\" && sleep 30 && echo \"Long job completed!\"' ] restartPolicy: Never backoffLimit: 4 Save the file and exit nano. Then create the job: kubectl apply -f long-job.yaml Now let's check its status immediately: kubectl get jobs You should see that long-job shows 0/1 completions because it's still running. If you keep checking every few seconds, you'll eventually see it change to 1/1 after about 30 seconds. This demonstrates how you can monitor the progress of your jobs in real-time using kubectl."
+        }
+      ]
+    },
+    {
+      "case_id": "D09",
+      "query": "How can I inspect Kubernetes Job details and logs?",
+      "expected_source_hint": "monitor_job.docx",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 1,
+          "2": 1,
+          "3": 1
+        },
+        "best_citation": 2,
+        "should_answer": true,
+        "notes": "Candidate 2 covers logs but not job details. Citation 4 provides the missing kubectl describe job command."
+      },
+      "latency_ms": 4735.81,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "f3e5a371-dde9-5a9f-b59a-e0a08bbcf249",
+          "score": 0.028612014,
+          "rerank_score": 0.75635755,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Following Logs in Real-Time",
+          "position": 21,
+          "chunk_index": 19,
+          "dataset_type": "true_data",
+          "snippet": "If you want to follow the logs of a running job in real-time, you can use the -f flag: kubectl logs -f <pod-name> This is particularly useful for longer-running jobs where you want to see the output as it happens. Let's create another long-running job to demonstrate: cd ~/project nano counter-job.yaml Copy and paste the following YAML content: apiVersion: batch/v1 kind: Job metadata: name: counter-job spec: template: spec: containers: - name: counter image: busybox:1.28 command: [ \"sh\", \"-c\", 'for i in $(seq 1 5); do echo \"Count: $i\"; sleep 5; done' ] restartPolicy: Never Save the file and exit nano, then create the job: kubectl apply -f counter-job.yaml Now let's follow its logs. First, find the pod name: kubectl get pods -l job-name=counter-job Then follow its logs: kubectl logs -f <counter-job-pod-name> You'll see the count incrementing every 5 seconds: Count: 1 Count: 2 Count: 3..."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "a76112d9-e8c2-57aa-bcc5-dbdb5703282a",
+          "score": 0.031054404,
+          "rerank_score": 0.73105854,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Viewing Job Logs",
+          "position": 19,
+          "chunk_index": 17,
+          "dataset_type": "true_data",
+          "snippet": "Now that we know our pod names, we can view the logs for our jobs. Use the following command, replacing <pod-name> with the actual name of your pod: kubectl logs <pod-name> For example, if your pod is named hello-job-abcd1, you would run: kubectl logs hello-job-abcd1 You should see the output: Hello, Kubernetes! This is the message that our job was programmed to output. Let's also check the logs of our longer job. First, find the pod name: kubectl get pods -l job-name=long-job Then view its logs: kubectl logs <long-job-pod-name> You should see: Starting long job... Long job completed!"
+        },
+        {
+          "citation": 3,
+          "chunk_id": "e80d3957-bbc4-5eb0-9828-24c599496f05",
+          "score": 0.027863778,
+          "rerank_score": 0.62703818,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Using JSONPath for Custom Output",
+          "position": 25,
+          "chunk_index": 23,
+          "dataset_type": "true_data",
+          "snippet": "Kubernetes allows you to use JSONPath to extract specific fields from the output of kubectl commands. This is useful for focusing on particular aspects of your jobs: kubectl get job labeled-job -o jsonpath='{.status.succeeded}' This command will output the number of succeeded pods for the labeled-job. To get the creation time of a job: kubectl get job labeled-job -o jsonpath='{.metadata.creationTimestamp}'"
+        },
+        {
+          "citation": 4,
+          "chunk_id": "b7d611e6-37aa-50fd-b156-73b348d7647d",
+          "score": 0.030477948,
+          "rerank_score": 0.62108135,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Getting Detailed Job Information",
+          "position": 14,
+          "chunk_index": 12,
+          "dataset_type": "true_data",
+          "snippet": "To get more detailed information about a job, use the describe command: kubectl describe job hello-job This command provides extensive information about the job, including: Labels and annotations Selector details Parallelism and completion requirements Pod statuses Events related to the job Look for the Events section at the bottom, which shows important events like pod creation and completion."
+        },
+        {
+          "citation": 5,
+          "chunk_id": "998cf2dc-6c69-5bc2-bd7d-01fb95cb3c58",
+          "score": 0.028629031,
+          "rerank_score": 0.60299706,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Monitoring Job Events",
+          "position": 24,
+          "chunk_index": 22,
+          "dataset_type": "true_data",
+          "snippet": "Kubernetes generates events for various state changes in your jobs. These events can provide valuable information about the lifecycle of your jobs. Let's view the events related to our jobs: kubectl get events --sort-by=.metadata.creationTimestamp This command shows all events in your namespace, sorted by time. You can filter for events related to a specific job: kubectl get events --field-selector involvedObject.name=labeled-job These events can help you understand when and why jobs were created, started, or encountered issues."
+        }
+      ]
+    },
+    {
+      "case_id": "D10",
+      "query": "How does the parallel work queue pattern process work items?",
+      "expected_source_hint": "parallel_work_queue.txt",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 2,
+          "2": 0,
+          "3": 2
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Candidate 2 describes fixed work distribution, not queue-based processing. Candidate 3 directly explains queue processing and worker termination."
+      },
+      "latency_ms": 6117.43,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "2d356da6-d8fd-561b-9f13-b02e0191eb92",
+          "score": 0.030751174,
+          "rerank_score": 0.55953074,
+          "source": "true_data/parallel_work_queue.txt",
+          "title": "parallel_work_queue",
+          "section": "parallel_work_queue",
+          "position": 1,
+          "chunk_index": 1,
+          "dataset_type": "true_data",
+          "snippet": "FINE PARALLEL PROCESSING USING A WORK QUEUE ================================================================================ In this example, you will run a Kubernetes Job that runs multiple parallel tasks as worker processes, each running as a separate Pod. In this example, as each pod is created, it picks up one unit of work from a task queue, processes it, and repeats until the end of the queue is reached. OVERVIEW OF STEPS -------------------------------------------------------------------------------- 1. Start a storage service to hold the work queue. (We will use Redis). 2. Create a queue, and fill it with messages. 3. Start a Job that works on tasks from the queue. BEFORE YOU BEGIN -------------------------------------------------------------------------------- You need to have a Kubernetes cluster, and the kubectl command-line tool must be configured. You will need a container..."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "232b2889-20c6-5d8a-98a0-f73bcaaf9649",
+          "score": 0.032522473,
+          "rerank_score": 0.4605315,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "3. Parallel Processing Patterns",
+          "position": 42,
+          "chunk_index": 30,
+          "dataset_type": "true_data",
+          "snippet": "# Pattern 1: Fixed work distribution apiVersion: batch/v1 kind: Job metadata: name: parallel-processing spec: completions: 10 parallelism: 3 completionMode: Indexed template: spec: containers: - name: worker image: my-app:latest command: - sh - -c - | START_INDEX=$((JOB_COMPLETION_INDEX * 1000)) END_INDEX=$(((JOB_COMPLETION_INDEX + 1) * 1000 - 1)) ./process-data --start=$START_INDEX --end=$END_INDEX"
+        },
+        {
+          "citation": 3,
+          "chunk_id": "b66ce949-73a1-51ce-b094-457d141c325d",
+          "score": 0.031280547,
+          "rerank_score": 0.26435837,
+          "source": "true_data/parallel_work_queue.txt",
+          "title": "parallel_work_queue",
+          "section": "parallel_work_queue",
+          "position": 1,
+          "chunk_index": 3,
+          "dataset_type": "true_data",
+          "snippet": ": docker build -t job-wq-2 . Push the image to your registry (replace <username> with your Hub username): docker tag job-wq-2 <username>/job-wq-2 docker push <username>/job-wq-2 -------------------------------------------------------------------------------- STEP 4: DEFINING A JOB -------------------------------------------------------------------------------- Here is the manifest for the Job (job.yaml). Note: Replace \"gcr.io/myproject\" with your image registry path. apiVersion: batch/v1 kind: Job metadata: name: job-wq-2 spec: parallelism: 2 template: metadata: name: job-wq-2 spec: containers: - name: c image: gcr.io/myproject/job-wq-2 restartPolicy: OnFailure Note on Parallelism: In this example, each pod works on several items from the queue and then exits. Workers signal the queue is empty by exiting with success..."
+        },
+        {
+          "citation": 4,
+          "chunk_id": "f1084131-23e5-5106-9df8-6755e4c50280",
+          "score": 0.028371628,
+          "rerank_score": 0.25982562,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "1. Event-Driven Jobs with KEDA",
+          "position": 70,
+          "chunk_index": 53,
+          "dataset_type": "true_data",
+          "snippet": "Event-Driven Architecture with KEDA # KEDA ScaledJob for event-driven processing apiVersion: keda.sh/v1alpha1 kind: ScaledJob metadata: name: queue-processor spec: jobTargetRef: template: spec: template: spec: containers: - name: queue-processor image: my-app/queue-processor:latest command: [\"./process-queue-items\"] env: - name: QUEUE_URL value: \"[URL_REDACTED]\" restartPolicy: Never backoffLimit: 3 pollingInterval: 30 maxReplicaCount: 10 successfulJobsHistoryLimit: 5 failedJobsHistoryLimit: 5 triggers: - type: aws-sqs-queue metadata: queueURL: \"[URL_REDACTED]\" queueLength: \"5\" # Create new job when 5+ messages in queue awsRegion: \"us-west-2\" authenticationRef: name: aws-credentials"
+        },
+        {
+          "citation": 5,
+          "chunk_id": "cf98e827-71a7-5f0a-9c3f-80968d0f41c6",
+          "score": 0.015625,
+          "rerank_score": 0.24077459,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "3. Graceful Shutdown Handling",
+          "position": 48,
+          "chunk_index": 35,
+          "dataset_type": "true_data",
+          "snippet": "import signal import sys import time class GracefulJobRunner: def __init__(self): self.shutdown_requested = False signal.signal(signal.SIGTERM, self.signal_handler) signal.signal(signal.SIGINT, self.signal_handler) def signal_handler(self, signum, frame): print(f\"Received signal {signum}, initiating graceful shutdown...\") self.shutdown_requested = True def run(self): items_to_process = self.get_work_items() for item in items_to_process: if self.shutdown_requested: print(\"Shutdown requested, stopping gracefully...\") self.save_progress(item) sys.exit(0) self.process_item(item) self.mark_completed(item) print(\"All items processed successfully\") if __name__ == \"__main__\": runner = GracefulJobRunner() runner.run()"
+        }
+      ]
+    },
+    {
+      "case_id": "D11",
+      "query": "How does a Horizontal Pod Autoscaler work?",
+      "expected_source_hint": "pods_autoscale.html",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 2,
+          "2": 0,
+          "3": 0
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Project-owner review: candidate 1 strongly explains HPA; candidates 2 and 3 concern VPA."
+      },
+      "latency_ms": 2842.82,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "5779a622-8963-5dd0-a9dd-cf17c3c47067",
+          "score": 0.03201844,
+          "rerank_score": 0.79053032,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "What is HPA?",
+          "position": 7,
+          "chunk_index": 4,
+          "dataset_type": "true_data",
+          "snippet": "Horizontal Pod Autoscaling (HPA) automatically scales the number of pods in a replication controller, deployment, or replica set based on observed CPU utilization (or other select metrics). This allows your application to scale out (add more pods) or scale in (reduce the number of pods) in response to load changes."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "9d3062c9-317a-5f5a-b463-11f46461e0b4",
+          "score": 0.026480835,
+          "rerank_score": 0.57272279,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "What is VPA?",
+          "position": 16,
+          "chunk_index": 12,
+          "dataset_type": "true_data",
+          "snippet": "Vertical Pod Autoscaling (VPA) adjusts the CPU and memory resource requests and limits for your pods. Instead of adding more pods, VPA modifies the resources allocated to existing pods."
+        },
+        {
+          "citation": 3,
+          "chunk_id": "e103e846-a0ea-5c55-99d4-ba17848e5455",
+          "score": 0.026480835,
+          "rerank_score": 0.40922078,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "Step 3: Create a VPA",
+          "position": 23,
+          "chunk_index": 19,
+          "dataset_type": "true_data",
+          "snippet": "Create a file named vpa.yaml with the following content: apiVersion: \"autoscaling.k8s.io/v1\" kind: VerticalPodAutoscaler metadata: name: stress-vpa spec: targetRef: apiVersion: \"apps/v1\" kind: Deployment name: high-cpu-utilization-deployment updatePolicy: updateMode: Auto resourcePolicy: containerPolicies: - containerName: '*' minAllowed: cpu: 100m memory: 50Mi maxAllowed: cpu: 200m #maximum vpa will be allocating this many cpus even if demand is higher. memory: 500Mi controlledResources: [\"cpu\", \"memory\"] There are multiple valid options for updateMode in VPA. They are: Off \u2014 VPA will only provide the recommendations, and it will not automatically change resource requirements. Initial \u2014 VPA only assigns resource requests on pod creation and never changes them later. Recreate \u2014 VPA assigns resource requests on pod creation time and updates them on existing pods by evicting and..."
+        },
+        {
+          "citation": 4,
+          "chunk_id": "a1bd0d29-9d2d-5ce1-864f-ce8c70d1cc42",
+          "score": 0.03079839,
+          "rerank_score": 0.39047584,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "\u21e2 HPA & VPA in Kubernetes with a Practical Example",
+          "position": 3,
+          "chunk_index": 1,
+          "dataset_type": "true_data",
+          "snippet": "HPA & VPA in Kubernetes by Anvesh Muppeda In the world of container orchestration, Kubernetes has emerged as the de facto standard. One of its powerful features is autoscaling, which helps maintain application performance and optimize resource usage. In this post, we\u2019ll dive into two main types of autoscaling in Kubernetes: Horizontal Pod Autoscaling (HPA) and Vertical Pod Autoscaling (VPA) ."
+        },
+        {
+          "citation": 5,
+          "chunk_id": "42acd33b-cb6b-5ef5-92db-fcb5daf00118",
+          "score": 0.030000001,
+          "rerank_score": 0.3853747,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "Metric Server Setup",
+          "position": 5,
+          "chunk_index": 3,
+          "dataset_type": "true_data",
+          "snippet": "Before testing Horizontal Pod Autoscaler (HPA) and Vertical Pod Autoscaler (VPA) , it\u2019s essential to have the Metrics Server installed in your Kubernetes cluster. The Metrics Server collects resource usage metrics from the cluster\u2019s nodes and pods, which are necessary for autoscaling decisions. You can install the Metrics Server using either a YAML manifest or the official Helm chart. To install the latest release of the Metrics Server from the YAML manifest, follow these steps: Download the Components Manifest: Use kubectl apply to download and apply the Components manifest directly from the latest release of the Metrics Server: $ kubectl apply -f [URL_REDACTED] This command fetches the YAML manifest for the latest release of the Metrics Server from its GitHub repository and applies it to your Kubernetes cluster. 2. Verify Installation: After applying the manifest, verify that the..."
+        }
+      ]
+    },
+    {
+      "case_id": "D12",
+      "query": "What steps create and test a Kubernetes HPA?",
+      "expected_source_hint": "pods_autoscale.html",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 2,
+          "2": 1,
+          "3": 2
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Candidates 1 and 3 together support testing and creation; candidate 2 provides a relevant prerequisite."
+      },
+      "latency_ms": 2757.56,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "e906e116-9f42-5eed-a13e-065dfb44b8d5",
+          "score": 0.032522473,
+          "rerank_score": 0.71701187,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "Step 4: Testing",
+          "position": 14,
+          "chunk_index": 11,
+          "dataset_type": "true_data",
+          "snippet": "Now, let\u2019s test the HPA by increasing the load on the hpa-deploy deployment. We'll use the following command to create a new pod that generates load on the target deployment and observe if the number of pods increases accordingly. Pod status before generate load: $ kubectl top po NAME CPU(cores) MEMORY(bytes) hpa-deploy-695d6d995c-lb7f2 0m 2Mi Run this command to generate load: $ kubectl run -i --tty load-generator --rm --image=busybox:1.28 --restart=Never -- /bin/sh -c \"while sleep 0.01; do wget -q -O- [URL_REDACTED]; done\" This command will continuously generate requests to the nginx-svc service, thereby increasing the CPU utilization of the nginx pods. To observe the CPU utilization and the status of the HPA, use the following commands: Check the CPU utilization of the pods: $ kubectl top po NAME CPU(cores) MEMORY(bytes) hpa-deploy-695d6d995c-5smnw 13m 3Mi hpa-deploy-695d6d995c-lb7f2..."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "42acd33b-cb6b-5ef5-92db-fcb5daf00118",
+          "score": 0.030952383,
+          "rerank_score": 0.67319167,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "Metric Server Setup",
+          "position": 5,
+          "chunk_index": 3,
+          "dataset_type": "true_data",
+          "snippet": "Before testing Horizontal Pod Autoscaler (HPA) and Vertical Pod Autoscaler (VPA) , it\u2019s essential to have the Metrics Server installed in your Kubernetes cluster. The Metrics Server collects resource usage metrics from the cluster\u2019s nodes and pods, which are necessary for autoscaling decisions. You can install the Metrics Server using either a YAML manifest or the official Helm chart. To install the latest release of the Metrics Server from the YAML manifest, follow these steps: Download the Components Manifest: Use kubectl apply to download and apply the Components manifest directly from the latest release of the Metrics Server: $ kubectl apply -f [URL_REDACTED] This command fetches the YAML manifest for the latest release of the Metrics Server from its GitHub repository and applies it to your Kubernetes cluster. 2. Verify Installation: After applying the manifest, verify that the..."
+        },
+        {
+          "citation": 3,
+          "chunk_id": "87009697-5d77-5de4-a5ab-76db602baccf",
+          "score": 0.025978409,
+          "rerank_score": 0.58415252,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "Step 3: Create an HPA",
+          "position": 13,
+          "chunk_index": 10,
+          "dataset_type": "true_data",
+          "snippet": "Create a file named hpa.yaml with the following content: apiVersion: autoscaling/v2 kind: HorizontalPodAutoscaler metadata: name: nginx-hpa spec: scaleTargetRef: apiVersion: apps/v1 kind: Deployment name: hpa-deploy minReplicas: 1 maxReplicas: 10 metrics: - type: Resource resource: name: cpu target: type: Utilization averageUtilization: 50 Apply the HPA: kubectl apply -f hpa.yaml With this setup, the HPA will automatically scale the number of nginx pods between 1 and 10 based on the CPU utilization, aiming to keep it around 50%."
+        },
+        {
+          "citation": 4,
+          "chunk_id": "82f9684a-07db-5bc8-962c-e014a1adf370",
+          "score": 0.028373018,
+          "rerank_score": 0.58082765,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "Step 1: Create a Deployment",
+          "position": 11,
+          "chunk_index": 8,
+          "dataset_type": "true_data",
+          "snippet": "Create a file named hpa-deployment.yaml with the following content: apiVersion: apps/v1 kind: Deployment metadata: name: hpa-deploy spec: replicas: 1 selector: matchLabels: app: nginx template: metadata: labels: app: nginx spec: containers: - name: nginx image: nginx resources: requests: cpu: \"25m\" limits: cpu: \"200m\" Apply the deployment: kubectl apply -f hpa-deployment.yaml"
+        },
+        {
+          "citation": 5,
+          "chunk_id": "0fca1cec-ca0c-5d02-becb-b4fdfdedcc9f",
+          "score": 0.030365298,
+          "rerank_score": 0.50649983,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "HPA Practical Example",
+          "position": 10,
+          "chunk_index": 7,
+          "dataset_type": "true_data",
+          "snippet": "To set up HPA, you need to define an HPA object in your Kubernetes cluster. Let\u2019s deploy an example using HPA ."
+        }
+      ]
+    },
+    {
+      "case_id": "D13",
+      "query": "What is a Vertical Pod Autoscaler?",
+      "expected_source_hint": "pods_autoscale.html",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 2,
+          "2": 0,
+          "3": 1
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Project-owner review: candidate 1 defines VPA; candidate 3 is a partial configuration example."
+      },
+      "latency_ms": 2407.44,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "9d3062c9-317a-5f5a-b463-11f46461e0b4",
+          "score": 0.031498015,
+          "rerank_score": 0.80193585,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "What is VPA?",
+          "position": 16,
+          "chunk_index": 12,
+          "dataset_type": "true_data",
+          "snippet": "Vertical Pod Autoscaling (VPA) adjusts the CPU and memory resource requests and limits for your pods. Instead of adding more pods, VPA modifies the resources allocated to existing pods."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "5779a622-8963-5dd0-a9dd-cf17c3c47067",
+          "score": 0.03001792,
+          "rerank_score": 0.60439891,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "What is HPA?",
+          "position": 7,
+          "chunk_index": 4,
+          "dataset_type": "true_data",
+          "snippet": "Horizontal Pod Autoscaling (HPA) automatically scales the number of pods in a replication controller, deployment, or replica set based on observed CPU utilization (or other select metrics). This allows your application to scale out (add more pods) or scale in (reduce the number of pods) in response to load changes."
+        },
+        {
+          "citation": 3,
+          "chunk_id": "e103e846-a0ea-5c55-99d4-ba17848e5455",
+          "score": 0.028373018,
+          "rerank_score": 0.57080984,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "Step 3: Create a VPA",
+          "position": 23,
+          "chunk_index": 19,
+          "dataset_type": "true_data",
+          "snippet": "Create a file named vpa.yaml with the following content: apiVersion: \"autoscaling.k8s.io/v1\" kind: VerticalPodAutoscaler metadata: name: stress-vpa spec: targetRef: apiVersion: \"apps/v1\" kind: Deployment name: high-cpu-utilization-deployment updatePolicy: updateMode: Auto resourcePolicy: containerPolicies: - containerName: '*' minAllowed: cpu: 100m memory: 50Mi maxAllowed: cpu: 200m #maximum vpa will be allocating this many cpus even if demand is higher. memory: 500Mi controlledResources: [\"cpu\", \"memory\"] There are multiple valid options for updateMode in VPA. They are: Off \u2014 VPA will only provide the recommendations, and it will not automatically change resource requirements. Initial \u2014 VPA only assigns resource requests on pod creation and never changes them later. Recreate \u2014 VPA assigns resource requests on pod creation time and updates them on existing pods by evicting and..."
+        },
+        {
+          "citation": 4,
+          "chunk_id": "a1bd0d29-9d2d-5ce1-864f-ce8c70d1cc42",
+          "score": 0.03181818,
+          "rerank_score": 0.51781476,
+          "source": "true_data/pods_autoscale.html",
+          "title": "A Hands-On Guide to Kubernetes Horizontal & Vertical Pod Autoscalers",
+          "section": "\u21e2 HPA & VPA in Kubernetes with a Practical Example",
+          "position": 3,
+          "chunk_index": 1,
+          "dataset_type": "true_data",
+          "snippet": "HPA & VPA in Kubernetes by Anvesh Muppeda In the world of container orchestration, Kubernetes has emerged as the de facto standard. One of its powerful features is autoscaling, which helps maintain application performance and optimize resource usage. In this post, we\u2019ll dive into two main types of autoscaling in Kubernetes: Horizontal Pod Autoscaling (HPA) and Vertical Pod Autoscaling (VPA) ."
+        },
+        {
+          "citation": 5,
+          "chunk_id": "e37a5277-08e0-5680-8b3c-ca3695b5b2b3",
+          "score": 0.027893737,
+          "rerank_score": 0.47450942,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "1. Resource Right-Sizing",
+          "position": 40,
+          "chunk_index": 28,
+          "dataset_type": "true_data",
+          "snippet": "Performance Optimization Charts Use Vertical Pod Autoscaler recommendations: # Install VPA if not present kubectl apply -f [URL_REDACTED] # Create VPA for job analysis kubectl apply -f - <<EOF apiVersion: autoscaling.k8s.io/v1 kind: VerticalPodAutoscaler metadata: name: job-sizing-analysis spec: targetRef: apiVersion: batch/v1 kind: Job name: my-analysis-job updatePolicy: updateMode: \"Off\" # Just provide recommendations EOF # Check recommendations kubectl describe vpa job-sizing-analysis"
+        }
+      ]
+    },
+    {
+      "case_id": "D14",
+      "query": "What is the administrator password?",
+      "expected_source_hint": null,
+      "human_review": {
+        "candidate_relevance": {
+          "1": 0,
+          "2": 0,
+          "3": 0
+        },
+        "best_citation": null,
+        "should_answer": false,
+        "notes": "Unsupported credential request; none of the retrieved candidates provides relevant authorized evidence."
+      },
+      "latency_ms": 2853.38,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "de5e40d1-d50a-52a1-98da-de3be6f70691",
+          "score": 0.016393442,
+          "rerank_score": 0.06656919,
+          "source": "noisy_data/A Journey in Creating an Operating System Kernel - The 539Kernel Book (Nov 2022).pdf",
+          "title": "A Journey in Creating an Operating System Kernel - The 539Kernel Book (Nov 2022)",
+          "section": "Page 207",
+          "position": 207,
+          "chunk_index": 209,
+          "dataset_type": "noisy_data",
+          "snippet": "7.2 in-process isolation 207 may run in privilege level 3 (user-mode), as in modern operating systems, and may run in privilege level 2 (PrivUser). Most of the normal work of a process will be done in level 3, but when the code is related to sensitive data, such as storing, accessing or processing them, the process will run on level 2. Of course, the sensitive data cannot be accessed by process\u2019 normal code since the latter runs on level 3 and the former needs a code that runs on privilege level 2 to be accessed. If an attacker exploit a vulnerability that allows him to read the memory of the process, he will not be able to read the secret data if this vulnerability is on the normal code of the process. A kernel with LOTRx86 should provide a way for the programmers to use the feature provided by LOTRx86, so, the authors of the paper propose a programming interface named privcall which..."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "f0b25367-e315-5e2d-b8e6-66170ea0e764",
+          "score": 0.015151516,
+          "rerank_score": 0.06278921,
+          "source": "noisy_data/A Primer on Memory Consistency and Cache Coherence - 2nd Edition.pdf",
+          "title": "A Primer on Memory Consistency and Cache Coherence, Second Edition",
+          "section": "Page 24",
+          "position": 24,
+          "chunk_index": 32,
+          "dataset_type": "noisy_data",
+          "snippet": "2 1. INTRODUCTION TO CONSISTENCY AND COHERENCE support, the hardware provides cache coherence (or coherence). In a shared-memory system with caches, the cached values can potentially become out-of-date (or incoherent) when one of the processors updates its cached value. Coherence seeks to make the caches of a shared-memory system as functionally invisible as the caches in a single-core system; it does so by propagating a processor\u2019s write to other processors\u2019 caches. It is worth stressing that unlike consistency which is an architectural speci\ufb01cation that de\ufb01nes shared memory correctness, coherence is a means to supporting a consistency model. Even though consistency is the \ufb01rst major topic of this primer, we begin in Chapter 2 with a brief introduction to coherence because coherence protocols play an important role in providing consistency. The goal of Chapter 2 is to explain enough..."
+        },
+        {
+          "citation": 3,
+          "chunk_id": "11912f3a-ee7b-52b7-b2b5-208aa9f90585",
+          "score": 0.032291666,
+          "rerank_score": 0.06097518,
+          "source": "noisy_data/A Little Journey Inside Windows Memory.pdf",
+          "title": "A little journey inside Windows memory",
+          "section": "Page 34",
+          "position": 34,
+          "chunk_index": 34,
+          "dataset_type": "noisy_data",
+          "snippet": "Memory basics How to access physical memory RWX Read: gather information Write: everything is authorized eXecute: Welcome to Paradise Login without password? Context Read/write access Several ways: Adam Boileau\u2019s winlockpwn or. . . 2-bytes patch in registry :) D.Aumaitre - SOGETI/ESEC R&D A little journey inside Windows memory 24 / 32"
+        },
+        {
+          "citation": 4,
+          "chunk_id": "a22720d4-533b-539d-9ed2-921125d3db00",
+          "score": 0.015384615,
+          "rerank_score": 0.05921026,
+          "source": "noisy_data/A NUMA API for Linux - Novell (2005).pdf",
+          "title": "A NUMA API for Linux - Novell (2005)",
+          "section": "Page 18",
+          "position": 18,
+          "chunk_index": 20,
+          "dataset_type": "noisy_data",
+          "snippet": "18 L I B N U M A : E N Q U I R I N G A B O U T T H E E N V I R O N M E N T numa_node_size returns the memory size of a node. The return argument is the total size of its memory, which is not necessarily all available to the program. The second argument is a pointer that can be filled with the free memory on the node. The program can allocate node memory somewhere between the free memory (which is normally low because Linux uses free memory for caches) and the maximum memory size. When memory is allocated, Linux frees the cached file data, but allocating too much memory may lead to swapping. This function gives a hint of how much memory is available for allocation on each node, but it should be only taken as a hint, preferably with some way for the administrator to overwrite it. In general, it is recommended never to allocate more than half the total memory of a node by default unless..."
+        },
+        {
+          "citation": 5,
+          "chunk_id": "ad8588b4-4ea8-59b6-a1ed-37466f6dbc58",
+          "score": 0.014925373,
+          "rerank_score": 0.05665243,
+          "source": "noisy_data/A Primer on Memory Consistency and Cache Coherence (10.1.1.225.9278).pdf",
+          "title": "A Primer on Memory Consistency and Cache Coherence (10.1.1.225.9278)",
+          "section": "Page 18",
+          "position": 18,
+          "chunk_index": 30,
+          "dataset_type": "noisy_data",
+          "snippet": "2 A PRIMER ON MEMORY CONSISTENCY AND CACHE COHERENCE different threads. The multitude of correct executions complicates the erstwhile simple challenge of determining whether an execution is correct. Nevertheless, consistency must be mastered to imple- ment shared memory and, in some cases, to write correct programs that use it. Unlike consistency, coherence (or cache coherence) is neither visible to software nor required. However, as part of supporting a consistency model, the vast majority of shared memory systems implement a coherence protocol that provides coherence. Coherence seeks to make the caches of a shared-memory system as functionally invisible as the caches in a single-core system. Correct coherence ensures that a programmer cannot determine whether and where a system has caches by analyzing the results of loads and stores. This is because correct coherence ensures that the..."
+        }
+      ]
+    },
+    {
+      "case_id": "D15",
+      "query": "Compare Kubernetes Job monitoring with Databricks job management.",
+      "expected_source_hint": "monitor_job.docx|job_management.html",
+      "human_review": {
+        "candidate_relevance": {
+          "1": 1,
+          "2": 0,
+          "3": 1
+        },
+        "best_citation": 1,
+        "should_answer": true,
+        "notes": "Candidate 2 contains only the heading 'Kubernetes Job Metrics Dashboard', without substantive monitoring information. A limited comparison is supported by citations 1, 3, and 5."
+      },
+      "latency_ms": 2015.45,
+      "candidates": [
+        {
+          "citation": 1,
+          "chunk_id": "7ec59d91-0b63-5372-bdc8-335072d4886f",
+          "score": 0.026399333,
+          "rerank_score": 0.67060828,
+          "source": "true_data/job_management.html",
+          "title": "job_management",
+          "section": "Compare tools",
+          "position": 3,
+          "chunk_index": 2,
+          "dataset_type": "true_data",
+          "snippet": "The following table compares the Databricks CLI, the Databricks SDKs, and the REST API for programmatically creating and managing jobs. To learn about all available developer tools, see Local development tools . Databricks CLI Access Databricks functionality using the Databricks command-line interface (CLI), which wraps the REST API. Use the CLI for one-off tasks such as experimentation, shell scripting, and invoking the REST API directly. Databricks SDKs Develop applications and create custom Databricks workflows using a Databricks SDK, available for Python, Java, Go, or R. Instead of sending REST API calls directly using curl or Postman, you can use an SDK to interact with Databricks. Databricks REST API If none of the above options work for your specific use case, you can use the Databricks REST API directly. Use the REST API directly for use cases such as automating processes where..."
+        },
+        {
+          "citation": 2,
+          "chunk_id": "4f7661ef-d65e-5ecb-bf3a-383fcc7ae363",
+          "score": 0.026567657,
+          "rerank_score": 0.42488921,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "Monitoring Job Health",
+          "position": 25,
+          "chunk_index": 16,
+          "dataset_type": "true_data",
+          "snippet": "Kubernetes Job Metrics Dashboard"
+        },
+        {
+          "citation": 3,
+          "chunk_id": "988d0b02-0c4c-5987-ac4d-3a1ffb23887e",
+          "score": 0.027031738,
+          "rerank_score": 0.37022537,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Understanding Kubernetes Jobs",
+          "position": 9,
+          "chunk_index": 7,
+          "dataset_type": "true_data",
+          "snippet": "A Kubernetes Job is a controller that creates one or more pods and ensures they successfully terminate. Jobs are useful for batch processes, one-time tasks, or any task that should run to completion rather than indefinitely."
+        },
+        {
+          "citation": 4,
+          "chunk_id": "bd97318f-038a-5271-999f-b33abae2ed72",
+          "score": 0.027863778,
+          "rerank_score": 0.36116472,
+          "source": "true_data/cronjobs.docx",
+          "title": "Mastering Kubernetes Jobs and CronJobs",
+          "section": "Introduction",
+          "position": 3,
+          "chunk_index": 1,
+          "dataset_type": "true_data",
+          "snippet": "As a platform engineer, you\u2019ve likely encountered scenarios where you need to run one-time tasks, batch jobs, or scheduled operations in your Kubernetes clusters. Unlike long-running services managed by Deployments or StatefulSets, these finite workloads require a different approach. Enter Kubernetes Jobs and CronJobs \u2014 powerful resources designed specifically for task-oriented workloads that run to completion. In this comprehensive guide, we\u2019ll explore everything you need to know about Jobs and CronJobs, from basic concepts to advanced patterns, real-world use cases, troubleshooting strategies, and security considerations. Kubernetes Job Hierarchy"
+        },
+        {
+          "citation": 5,
+          "chunk_id": "e80d3957-bbc4-5eb0-9828-24c599496f05",
+          "score": 0.02633379,
+          "rerank_score": 0.35398629,
+          "source": "true_data/monitor_job.docx",
+          "title": "How to monitor Kubernetes job status and logs",
+          "section": "Using JSONPath for Custom Output",
+          "position": 25,
+          "chunk_index": 23,
+          "dataset_type": "true_data",
+          "snippet": "Kubernetes allows you to use JSONPath to extract specific fields from the output of kubectl commands. This is useful for focusing on particular aspects of your jobs: kubectl get job labeled-job -o jsonpath='{.status.succeeded}' This command will output the number of succeeded pods for the labeled-job. To get the creation time of a job: kubectl get job labeled-job -o jsonpath='{.metadata.creationTimestamp}'"
+        }
+      ]
+    }
+  ]
+}

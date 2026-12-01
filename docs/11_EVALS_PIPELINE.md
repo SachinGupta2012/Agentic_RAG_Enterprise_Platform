@@ -26,6 +26,69 @@ deliberately.
 
 Evaluation scripts create new timestamped run directories and do not overwrite previous reports.
 
+## Document semantic evaluation
+
+The versioned document benchmark is separate from ticket evaluation and never reads the protected
+ticket evaluation split. Its offline CLI preserves the current runtime architecture until a
+challenger passes both retrieval and generated-answer gates.
+
+Prepare the 75-query draft without external calls:
+
+```powershell
+uv run --extra documents --extra retrieval python scripts/evaluate_documents.py prepare
+```
+
+After the project owner reviews the questions, expected sources, answerability, and rubrics, freeze
+the draft. This flag approves only the query draft; it does not authorize external calls:
+
+```powershell
+uv run --extra documents --extra retrieval python scripts/evaluate_documents.py `
+  freeze --approve-query-draft
+```
+
+The remaining stages are resumable:
+
+```powershell
+# Explicit read-only Qdrant/Jina/Valkey evaluation
+uv run --extra documents --extra retrieval python scripts/evaluate_documents.py retrieve --live
+
+# Explicit cold/warm latency benchmark on the same stratified queries
+uv run --extra documents --extra retrieval python scripts/evaluate_documents.py latency --live
+
+# Offline blinded relevance packet and scoring
+uv run --extra documents --extra retrieval python scripts/evaluate_documents.py review
+
+# Local-only primary review interface (opens at http://127.0.0.1:8765)
+uv run python scripts/review_documents.py --review primary
+
+# Run separately for an independent reviewer, optionally on another local port
+uv run python scripts/review_documents.py --review secondary --port 8766
+
+uv run --extra documents --extra retrieval python scripts/evaluate_documents.py score
+
+# Explicit paired Groq generation, followed by offline final reporting
+uv run --extra documents --extra retrieval python scripts/evaluate_documents.py answers --live
+uv run --extra documents --extra retrieval python scripts/evaluate_documents.py report
+```
+
+Read-only retrieval failures remain visible and block scoring. After reviewing them, retry only
+failed query/variant pairs with `retrieve --live --retry-failures`; successful results are not
+repeated or double-counted.
+
+The six retrieval variants are dense, sparse, hybrid RRF, hybrid plus MMR, hybrid plus Jina, and
+the frozen hybrid plus MMR plus Jina baseline. Each contributes its top 10 to a deduplicated,
+variant/rank/score-blinded human pool. The primary reviewer labels all candidates; a second reviewer
+labels a stratified 15-query overlap. Weighted Cohen's kappa must be at least 0.70 before scoring.
+The local review interface binds only to `127.0.0.1`, saves each judgment atomically, resumes at the
+first unfinished row, and enforces one reviewer identity per worksheet. It is an offline evaluation
+tool and is not mounted in the production API.
+
+The score report includes nDCG@5, pooled Recall@10, Precision@5, MRR, latency, deterministic paired
+bootstrap intervals, and the frozen quality-balanced winner rule. A qualifying challenger is then
+compared with the baseline on 40 blinded Groq answer pairs, including mixed, no-answer, and unsafe
+controls. Raw artifacts stay under ignored `data/semantic_evaluation/v1/`; aggregate documentation
+must retain their hashes and evaluation caveats.
+
 ## Retrieval evaluation flow
 
 ```text

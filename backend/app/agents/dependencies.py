@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from app.agents.config import get_orchestration_settings
 from app.agents.state import OrchestrationRequest, OrchestrationResult
+from app.documents.retrieval import DocumentRetriever
 from app.generation.service import ResponseService, TicketStore
 from app.retrieval.schemas import RetrievalFilters
 
@@ -19,6 +20,7 @@ class GraphRunner(Protocol):
         generation: ResponseService,
         *,
         trusted_filters: RetrievalFilters | None = None,
+        document_retriever: DocumentRetriever | None = None,
     ) -> tuple[OrchestrationResult, int]: ...
 
 

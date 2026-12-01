@@ -1,0 +1,33 @@
+{
+  "summary_version": "document-retrieval-review-summary-v1",
+  "source_packet": "data/semantic_review/document_retrieval_pilot.json",
+  "collection": "support_documents_v2",
+  "review_status": "complete",
+  "reviewed_by": "project_owner",
+  "review_completed_on": "2026-11-29",
+  "uses_evaluation_data": false,
+  "cases_reviewed": 15,
+  "candidate_labels": 45,
+  "label_counts": {
+    "strong": 16,
+    "partial": 19,
+    "irrelevant": 10
+  },
+  "metrics": {
+    "binary_precision_at_3": 0.7778,
+    "top_1_relevant_rate": 0.9333,
+    "top_1_strong_rate": 0.6667,
+    "relevant_coverage_at_3": 0.9333,
+    "strong_coverage_at_3": 0.7333
+  },
+  "answerability": {
+    "answer": 13,
+    "do_not_answer": 2
+  },
+  "interpretation": [
+    "Relevance treats strong and partial labels as relevant.",
+    "Only the first three candidates per case were scored.",
+    "This is a small project-owner-reviewed development pilot, not an independent production benchmark.",
+    "The packet was frozen before review and did not use protected evaluation data."
+  ]
+}

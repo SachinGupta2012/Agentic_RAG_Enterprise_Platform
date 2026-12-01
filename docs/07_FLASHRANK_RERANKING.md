@@ -2,8 +2,9 @@
 
 ## Status
 
-**Not implemented.** The current retrieval path uses Qdrant dense, sparse, or reciprocal-rank-fused
-hybrid results directly.
+**Not implemented for ticket retrieval.** The original ticket path still uses Qdrant dense, sparse,
+or reciprocal-rank-fused hybrid results directly. The isolated document path implements lexical MMR
+followed by a configurable hosted Jina reranker.
 
 ## Why this document exists
 
@@ -24,6 +25,25 @@ query
 ```
 
 There is no cross-encoder stage between Qdrant and generation.
+
+## Implemented document path
+
+```text
+hybrid document candidates (20 by default)
+  -> lexical MMR diversity selection
+  -> Jina /v1/rerank
+  -> final top-k (5 by default)
+  -> grounded document answer
+```
+
+Candidate depth, final depth, MMR balance, model, endpoint, and timeout are server settings. Original
+Qdrant rank, score, source metadata, and reranker score remain available in response provenance.
+Successful identical requests use a bounded process-local TTL cache and optionally an Aiven Valkey
+shared cache across workers. Shared entries contain only hashed keys and rerank indices/scores, and
+cache failures do not fail retrieval. A safe upstream 502, 503, or 504 receives one retry; missing
+credentials, invalid responses, and other failures remain fail-closed.
+The ticket benchmark and ticket endpoint are intentionally unchanged, so document-path plumbing is
+not evidence that reranking improves ticket retrieval.
 
 ## Proposed future flow
 
@@ -96,5 +116,6 @@ Do not ship FlashRank if it:
 
 ## Current decision
 
-Continue using the measured Qdrant hybrid baseline. Revisit reranking only after authoritative
-retrieval labels and production latency targets exist.
+Continue using the measured Qdrant hybrid baseline for tickets. Evaluate the document reranker on a
+frozen, independently reviewed document benchmark before treating it as a quality improvement or
+selecting a production model/license.

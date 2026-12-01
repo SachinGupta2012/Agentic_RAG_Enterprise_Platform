@@ -15,17 +15,33 @@ implemented. Results are development evidence, not a production-quality certific
 | Grounding pilots | Expected action and exact evidence behavior | Representative production accuracy |
 | Phase 4 cases | Graph routing, bounds, mixed requests, QA completeness | General semantic correctness |
 | Authoritative review | Human policy labels and semantic calibration | Runtime independent judging |
+| Document RAG tests | Parsers, chunk identity, ranking order, quotation checks, abstention | Live corpus relevance or provider quality |
 
 ## Current quality gates
 
 Latest local result:
 
-- 263 tests passed;
+- 291 tests passed;
 - 6 live Qdrant integration contracts skipped by default;
 - Ruff passed;
 - formatting passed;
-- mypy passed for 56 source files;
+- mypy passed for 72 source files;
 - whitespace checks passed.
+
+The authorized document ingestion wrote 3,076 chunks from 63 readable files across all five
+supported formats to `support_documents_v2`. One image-only PDF was explicitly skipped. Live
+Qdrant/Jina search, Groq answering, routed orchestration, and Aiven Valkey connectivity passed.
+
+## Document retrieval review
+
+The project owner reviewed the frozen 15-query document pilot: 45 top-three candidates received 16
+strong, 19 partial, and 10 irrelevant labels. Treating strong and partial as relevant, binary
+Precision@3 was 0.7778, top-result relevance was 0.9333, and at least one relevant result appeared
+for 0.9333 of cases. Thirteen cases were answerable from the retrieved evidence; two required
+abstention. These are development-pilot measurements, not an independent production benchmark.
+
+The ignored local artifacts are `data/semantic_review/document_retrieval_pilot.json` and
+`data/semantic_review/document_retrieval_pilot_summary.json`.
 
 Integration tests run only when `RUN_QDRANT_INTEGRATION=1` is explicitly configured.
 
@@ -99,7 +115,15 @@ JSONL file remains the validation input.
 1. Independent human verification of retrieval labels is incomplete.
 2. The full 150-query retrieval evaluation is deferred.
 3. A representative independent semantic benchmark for generated answers is not complete.
-4. Production tenant, privacy, and latency targets are not defined.
-5. FlashRank has no frozen-benchmark evidence and remains unimplemented.
+4. The current scope is single-user; multi-user authentication and tenant policy are intentionally
+   deferred unless the deployment scope changes.
+5. Ticket-path FlashRank remains unimplemented; document-path Jina reranking has a completed
+   15-query project-owner review but still lacks a larger independent benchmark.
+6. Live validation covers one grounded document-answer scenario, not broad answer correctness or
+   production P95 latency.
+
+The document semantic-evaluation framework now defines a frozen 75-query, six-variant retrieval
+comparison and a 40-query blinded paired-answer review. These gaps remain open until its query draft,
+human relevance labels, independent overlap, live measurements, and answer reviews are completed.
 
 See [Evaluation Pipeline](11_EVALS_PIPELINE.md) for commands and artifact flow.

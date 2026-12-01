@@ -1,0 +1,100 @@
+"""Hybrid retrieval, MMR diversification, and reranking orchestration."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+from app.core.config import DocumentSettings
+from app.documents.models import DocumentCandidate
+from app.documents.reranking import RankedCandidate, mmr_select
+from app.documents.schemas import DocumentHit, DocumentSearchRequest, DocumentSearchResponse
+from app.documents.store import QdrantDocumentStore
+from app.retrieval.pii import redact_pii
+
+
+class Reranker(Protocol):
+    def rerank(
+        self, query: str, candidates: Sequence[DocumentCandidate], *, top_n: int
+    ) -> list[RankedCandidate]: ...
+
+
+@dataclass(frozen=True)
+class DocumentRetrievalResult:
+    query: str
+    ranked: list[RankedCandidate]
+    latency_ms: float
+    query_pii_redactions: dict[str, int]
+
+
+def _snippet(text: str, limit: int = 900) -> str:
+    normalized = " ".join(text.split())
+    if len(normalized) <= limit:
+        return normalized
+    return normalized[:limit].rsplit(" ", 1)[0].rstrip(" ,.;:-") + "..."
+
+
+class DocumentRetriever:
+    def __init__(
+        self,
+        store: QdrantDocumentStore,
+        reranker: Reranker,
+        settings: DocumentSettings,
+    ) -> None:
+        self.store = store
+        self.reranker = reranker
+        self.settings = settings
+
+    def retrieve(self, request: DocumentSearchRequest) -> DocumentRetrievalResult:
+        started = time.perf_counter()
+        query, redactions = redact_pii(request.query)
+        candidate_k = max(self.settings.candidate_k, request.top_k * 3)
+        retrieved = self.store.search_candidates(
+            query,
+            candidate_k=candidate_k,
+            filters=request.filters,
+        )
+        diversified = mmr_select(
+            retrieved,
+            limit=min(len(retrieved), max(request.top_k * 3, request.top_k)),
+            relevance_weight=self.settings.mmr_lambda,
+        )
+        ranked = self.reranker.rerank(query, diversified, top_n=request.top_k)
+        return DocumentRetrievalResult(
+            query=query,
+            ranked=ranked,
+            latency_ms=round((time.perf_counter() - started) * 1000, 2),
+            query_pii_redactions=redactions.as_dict(),
+        )
+
+    def search(self, request: DocumentSearchRequest) -> DocumentSearchResponse:
+        result = self.retrieve(request)
+        hits = [
+            DocumentHit(
+                citation=index,
+                chunk_id=item.candidate.chunk_id,
+                score=item.candidate.score,
+                rerank_score=item.score,
+                source=item.candidate.source,
+                title=item.candidate.title,
+                section=item.candidate.section,
+                position=item.candidate.position,
+                chunk_index=item.candidate.chunk_index,
+                dataset_type=item.candidate.dataset_type,
+                snippet=_snippet(item.candidate.text),
+            )
+            for index, item in enumerate(result.ranked, 1)
+        ]
+        return DocumentSearchResponse(
+            query=result.query,
+            hits=hits,
+            count=len(hits),
+            collection=self.store.collection_name,
+            dense_model=self.store.settings.qdrant_dense_model,
+            sparse_model=self.store.settings.qdrant_sparse_model,
+            reranker_model=self.settings.reranker_model,
+            latency_ms=result.latency_ms,
+            query_pii_redactions=result.query_pii_redactions,
+        )

@@ -40,6 +40,12 @@ Conflicts fail before retrieval. Model output and ticket text cannot broaden thi
 The current empty default scope supports single-corpus development; it is not authenticated
 multi-tenant isolation.
 
+### Deterministic source routing
+
+Ticket/document routing uses reviewed lexical signals rather than an LLM. Unsupported and secret
+parts are removed before routing. The graph records attempted targets and permits at most one
+alternate-source recovery, preventing duplicate or open-ended retrieval.
+
 ## Data guardrails
 
 ### Split isolation
@@ -67,6 +73,10 @@ bounded by server configuration. Full datasets are never placed into prompts.
 - Ingestion rejects evaluation paths and unexpected split metadata.
 - Ingestion is separate from API startup and supports dry-run verification.
 - Runtime tools are read-only; the orchestration graph has no ingestion tool.
+- Document sources are restricted to configured roots, supported extensions, regular non-symlink
+  files, and a bounded file size.
+- The document collection must differ from the existing ticket collection.
+- Document replacement upserts new deterministic chunks before deleting stale chunks for one source.
 
 ## LLM guardrails
 
@@ -138,6 +148,8 @@ Knowledge output is created only after QA succeeds. A proposal:
 - Scope conflicts return 403 before external I/O.
 - Unexpected orchestration failures return a sanitized 500.
 - Raw provider errors, prompts, keys, and ticket text are not returned to clients.
+- Document answers accept only exact quotations from retrieved chunks; citations and displayed
+  snippets are assembled by the server, and insufficient evidence returns a safe abstention.
 
 ## Remaining work
 

@@ -14,6 +14,7 @@ only provider enabled by default. Provider fallback is intentionally disabled.
 | Response service | `backend/app/generation/service.py` | Evidence bounding, prompting, validation, rendering |
 | HTTP adapters | `backend/app/providers/chat.py` | Provider-specific requests, retries, quota handling |
 | API dependency | `backend/app/generation/dependencies.py` | Process-scoped service construction |
+| Document answer service | `backend/app/documents/answering.py` | Bounded document context, quotation verification, citations, abstention |
 
 ## Providers
 
@@ -40,8 +41,9 @@ ResponseRequest
   -> server-render ResponseResult
 ```
 
-The orchestration Resolution node calls the generation service with evidence already retrieved. It
-does not use the standalone `respond` path because that would retrieve twice.
+The orchestration Resolution node calls the generation service with normalized ticket and/or
+document evidence already retrieved. It does not use either standalone response path because that
+would retrieve twice. Groq remains the only provider enabled by default.
 
 ## Grounding contract
 
@@ -53,8 +55,8 @@ The provider receives:
 - instructions to return strict structured output;
 - no credentials, authorization objects, or graph budgets.
 
-An answered result must contain claims linked to a known request-part ID and exact quotation from a
-known source. The service rejects:
+An answered result must contain claims linked to a known request-part ID and an exact quotation from
+a known ticket or document source. The service rejects:
 
 - unknown or duplicate source IDs;
 - quotations absent from the source;
@@ -64,6 +66,12 @@ known source. The service rejects:
 - unsupported provider-reported content.
 
 The server, not the model, formats citations and appends required policy/evidence notices.
+
+The document answer endpoint applies the same principle to chunk evidence. The provider returns
+claims and exact quotes; the server verifies those quotes against retrieved text, assigns `[1]`,
+`[2]` citation numbers, and returns only the corresponding source snippets. No retrieved evidence,
+model abstention, malformed output, or an unverifiable quote produces a safe insufficient-evidence
+response rather than an unsupported answer.
 
 ## Provider behavior
 
@@ -114,6 +122,8 @@ updates.
 Provider adapters and generation contracts are covered by `backend/tests/test_generation.py`.
 Orchestration-specific mapping and completeness behavior is covered by
 `backend/tests/test_orchestration.py`.
+Document grounding and route behavior are covered by `backend/tests/test_documents.py` with mocked
+Qdrant, reranker, and provider boundaries.
 
 ## Limitations
 
