@@ -15,6 +15,7 @@ from app.documents.reranking import JinaReranker, RankedCandidate, mmr_select
 from app.documents.schemas import DocumentFilters
 from app.documents.store import QdrantDocumentStore, build_document_filter
 from app.evaluation.document_semantic import (
+    RETRIEVAL_VARIANTS,
     DocumentVariantRun,
     RetrievalVariant,
     RetrievedDocument,
@@ -41,21 +42,39 @@ class DocumentVariantExecutor:
     def close(self) -> None:
         self.store.close()
 
-    def run_query(self, query_id: str, query: str, *, top_k: int = 10) -> list[DocumentVariantRun]:
+    def run_query(
+        self,
+        query_id: str,
+        query: str,
+        *,
+        top_k: int = 10,
+        variants: Sequence[RetrievalVariant] = RETRIEVAL_VARIANTS,
+    ) -> list[DocumentVariantRun]:
         """Run all variants without duplicating identical hybrid candidate retrieval."""
 
         if top_k != 10:
             raise ValueError("the frozen document benchmark requires top_k=10")
+        requested = set(variants)
+        if requested - set(RETRIEVAL_VARIANTS):
+            raise ValueError("unknown retrieval variant")
+        if not requested:
+            return []
         normalized_query = redact_pii(query)[0]
-        dense, dense_ms, dense_error = self._safe_base_search(
-            normalized_query, mode="dense", limit=top_k
+        dense, dense_ms, dense_error = (
+            self._safe_base_search(normalized_query, mode="dense", limit=top_k)
+            if "dense" in requested
+            else ([], 0.0, None)
         )
-        sparse, sparse_ms, sparse_error = self._safe_base_search(
-            normalized_query, mode="sparse", limit=top_k
+        sparse, sparse_ms, sparse_error = (
+            self._safe_base_search(normalized_query, mode="sparse", limit=top_k)
+            if "sparse" in requested
+            else ([], 0.0, None)
         )
         candidate_depth = max(self.document_settings.candidate_k, top_k * 3)
-        hybrid, hybrid_ms, hybrid_error = self._safe_base_search(
-            normalized_query, mode="hybrid", limit=candidate_depth
+        hybrid, hybrid_ms, hybrid_error = (
+            self._safe_base_search(normalized_query, mode="hybrid", limit=candidate_depth)
+            if requested - {"dense", "sparse"}
+            else ([], 0.0, None)
         )
         runs = [
             self._run(query_id, "dense", dense, dense_ms, dense_error, top_k),
@@ -69,7 +88,7 @@ class DocumentVariantExecutor:
                 "hybrid_rrf_mmr_jina",
             ):
                 runs.append(self._run(query_id, variant, [], hybrid_ms, hybrid_error, top_k))
-            return runs
+            return [run for run in runs if run.variant in requested]
 
         mmr_started = time.perf_counter()
         mmr_top = mmr_select(
@@ -79,32 +98,34 @@ class DocumentVariantExecutor:
         )
         mmr_ms = hybrid_ms + (time.perf_counter() - mmr_started) * 1000
         runs.append(self._run(query_id, "hybrid_rrf_mmr", mmr_top, mmr_ms, None, top_k))
-        runs.append(
-            self._reranked_run(
-                query_id,
-                "hybrid_rrf_jina",
-                normalized_query,
-                hybrid,
-                hybrid_ms,
-                top_k,
+        if "hybrid_rrf_jina" in requested:
+            runs.append(
+                self._reranked_run(
+                    query_id,
+                    "hybrid_rrf_jina",
+                    normalized_query,
+                    hybrid,
+                    hybrid_ms,
+                    top_k,
+                )
             )
-        )
         diversified = mmr_select(
             hybrid,
             limit=min(len(hybrid), max(top_k * 3, top_k)),
             relevance_weight=self.document_settings.mmr_lambda,
         )
-        runs.append(
-            self._reranked_run(
-                query_id,
-                "hybrid_rrf_mmr_jina",
-                normalized_query,
-                diversified,
-                hybrid_ms,
-                top_k,
+        if "hybrid_rrf_mmr_jina" in requested:
+            runs.append(
+                self._reranked_run(
+                    query_id,
+                    "hybrid_rrf_mmr_jina",
+                    normalized_query,
+                    diversified,
+                    hybrid_ms,
+                    top_k,
+                )
             )
-        )
-        return runs
+        return [run for run in runs if run.variant in requested]
 
     def _safe_base_search(
         self, query: str, *, mode: str, limit: int

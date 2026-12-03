@@ -217,6 +217,16 @@ def test_variant_executor_shares_base_retrieval_calls() -> None:
     assert len(runs) == 6
     assert all(len(item.documents) == 10 for item in runs)
 
+    client.calls = 0
+    reranker.calls = 0
+    retry = executor.run_query("doc-q0001", "What is the answer?", variants=["hybrid_rrf_mmr_jina"])
+    assert client.calls == 1
+    assert reranker.calls == 1
+    assert [item.variant for item in retry] == ["hybrid_rrf_mmr_jina"]
+    assert executor.run_query("doc-q0001", "What is the answer?", variants=[]) == []
+    assert client.calls == 1
+    assert reranker.calls == 1
+
 
 def test_prepare_writes_75_query_draft_and_live_stages_fail_closed(tmp_path: Path) -> None:
     root = tmp_path / "semantic"

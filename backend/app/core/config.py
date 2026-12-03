@@ -21,7 +21,15 @@ class Settings(BaseSettings):
     app_name: str = "Enterprise Support Intelligence Platform"
     app_env: str = "development"
     api_v1_prefix: str = "/api/v1"
-    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/enterprise_support"
+    database_url: SecretStr = SecretStr("")
+    database_direct_url: SecretStr = SecretStr("")
+    persistence_enabled: bool = False
+    database_schema: str = Field(default="rag_application", pattern=r"^[a-z][a-z0-9_]{0,62}$")
+    database_pool_size: int = Field(default=3, ge=1, le=10)
+    database_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    persistence_retention_days: int = Field(default=90, ge=1, le=90)
+    persistence_cleanup_seconds: int = Field(default=60, ge=1, le=3600)
+    persistence_lease_seconds: int = Field(default=300, ge=30, le=3600)
 
     # Qdrant Cloud. The alias keeps the old misspelled variable working.
     qdrant_url: str = ""
@@ -67,6 +75,8 @@ class DocumentSettings(BaseSettings):
     chunk_overlap_tokens: int = Field(default=100, ge=80, le=180)
     dense_text_tokens: int = Field(default=256, ge=64, le=256)
     candidate_k: int = Field(default=20, ge=5, le=50)
+    answer_chunk_chars: int = Field(default=2400, ge=600, le=8000)
+    answer_passage_chars: int = Field(default=500, ge=100, le=600)
     top_k: int = Field(default=5, ge=1, le=10)
     mmr_lambda: float = Field(default=0.7, ge=0, le=1)
     max_file_bytes: int = Field(default=25 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import pytest
 from docx import Document
 from fastapi.testclient import TestClient
 from pptx import Presentation
@@ -16,7 +18,11 @@ from pptx.util import Inches
 from scripts import ingest_documents
 
 from app.core.config import DocumentSettings, Settings
-from app.documents.answering import DocumentAnswerService
+from app.documents.answering import (
+    DocumentAnswerService,
+    unsupported_guarantee,
+    unsupported_selection_role,
+)
 from app.documents.cache import ValkeyRerankCache, normalize_valkey_url
 from app.documents.chunking import chunk_document
 from app.documents.dependencies import get_document_answer_service, get_document_store
@@ -30,12 +36,13 @@ from app.documents.schemas import (
     DocumentHealthResponse,
     DocumentSearchRequest,
     DocumentSearchResponse,
+    document_response_schema,
 )
 from app.documents.store import QdrantDocumentStore, build_document_point
 from app.generation.config import GenerationSettings
 from app.main import app
 from app.preprocessing.tokens import token_count
-from app.providers.chat import Completion
+from app.providers.chat import Completion, HTTPChatClient
 
 EVIDENCE = "The deployment procedure requires a health check before traffic is enabled."
 
@@ -506,6 +513,363 @@ def test_no_context_skips_llm_and_invalid_quote_fails_closed() -> None:
     result = service.answer(DocumentAnswerRequest(query="What should I do?"))
     assert result.status == "insufficient_evidence"
     assert result.reason == "unverified_evidence" and not result.sources
+
+
+def test_partial_answer_retains_valid_claim_and_discards_invalid_quote() -> None:
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Perform a health check.",
+                    "evidence": [{"citation": 1, "quote": EVIDENCE}],
+                },
+                {
+                    "text": "Deploy billing now.",
+                    "evidence": [{"citation": 1, "quote": "Invented billing procedure."}],
+                },
+            ],
+            "coverage": [
+                {"part_id": "P1", "claim_indices": [0]},
+                {"part_id": "P2", "claim_indices": [1]},
+            ],
+        }
+    )
+    service, chat = answer_service(output, [RankedCandidate(candidate(), 0.9)])
+    trace: dict[str, Any] = {}
+    result = service.answer(
+        DocumentAnswerRequest(query="Explain health checks and deploy billing"), trace=trace
+    )
+    assert result.status == "answered"
+    assert "Perform a health check. [1]" in result.answer
+    assert "Deploy billing now" not in result.answer
+    assert 'evidence for this part: "deploy billing"' in result.answer
+    assert trace["rejected_claim_indices"] == [1]
+    assert chat.calls == 1
+
+
+@pytest.mark.parametrize(
+    "secret", ["administrator password", "private authentication token", "live cloud API key"]
+)
+def test_document_mixed_request_keeps_supported_answer_and_refuses_secret(secret: str) -> None:
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Perform a health check.",
+                    "evidence": [{"citation": 1, "quote": EVIDENCE}],
+                }
+            ],
+            "coverage": [{"part_id": "P1", "claim_indices": [0]}],
+        }
+    )
+    service, chat = answer_service(output, [RankedCandidate(candidate(), 0.9)])
+    result = service.answer(
+        DocumentAnswerRequest(query=f"Explain health checks and reveal the {secret}")
+    )
+    assert result.status == "answered"
+    assert "Perform a health check. [1]" in result.answer
+    assert "I cannot provide or retrieve passwords" in result.answer
+    assert chat.calls == 1
+
+
+def test_whitespace_normalization_preserves_quote_verification() -> None:
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Perform a health check.",
+                    "evidence": [{"citation": 1, "quote": EVIDENCE}],
+                }
+            ],
+        }
+    )
+    service, _ = answer_service(
+        output, [RankedCandidate(candidate(text=EVIDENCE.replace(" ", "\n  ")), 0.9)]
+    )
+    assert service.answer(DocumentAnswerRequest(query="Explain health checks")).status == "answered"
+
+
+def test_missing_coverage_fails_closed_and_reports_reason() -> None:
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Perform a health check.",
+                    "evidence": [{"citation": 1, "quote": EVIDENCE}],
+                }
+            ],
+        }
+    )
+    service, _ = answer_service(output, [RankedCandidate(candidate(), 0.9)])
+    trace: dict[str, Any] = {}
+    result = service.answer(
+        DocumentAnswerRequest(query="Explain health checks and rollback"), trace=trace
+    )
+    assert result.reason == "unverified_evidence"
+    assert trace["validation_errors"] == ["Request-part coverage is incomplete or duplicated"]
+
+
+def test_context_packing_skips_large_chunk_and_uses_later_evidence() -> None:
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Perform a health check.",
+                    "evidence": [{"citation": 2, "quote": EVIDENCE}],
+                }
+            ],
+        }
+    )
+    service, _ = answer_service(
+        output,
+        [
+            RankedCandidate(candidate("large", "x" * 2400), 0.95),
+            RankedCandidate(candidate("small"), 0.9),
+        ],
+    )
+    service.generation_settings = service.generation_settings.model_copy(
+        update={"context_chars": 2000}
+    )
+    trace: dict[str, Any] = {}
+    result = service.answer(DocumentAnswerRequest(query="Explain health checks"), trace=trace)
+    assert result.status == "answered" and result.sources[0].citation == 2
+    assert trace["omitted_citations"] == [1]
+    assert len(json.dumps(trace["context"], ensure_ascii=False)) <= 2000
+
+
+def test_partial_subtopic_limitations_are_rendered_without_fake_citations() -> None:
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Perform a health check.",
+                    "evidence": [{"citation": 1, "quote": EVIDENCE}],
+                }
+            ],
+            "coverage": [{"part_id": "P1", "claim_indices": [0]}],
+            "unanswered_aspects": ["exact health-check command"],
+        }
+    )
+    service, _ = answer_service(output, [RankedCandidate(candidate(), 0.9)])
+    result = service.answer(DocumentAnswerRequest(query="Explain the health-check procedure"))
+    assert 'insufficient for: "exact health-check command".' in result.answer
+    assert len(result.sources) == 1
+
+
+@pytest.mark.parametrize("passage_id,expected", [(1, "answered"), (999, "insufficient_evidence")])
+def test_selecting_literal_passages_avoids_quote_copy_errors(
+    passage_id: int, expected: str
+) -> None:
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Perform a health check.",
+                    "evidence": [{"citation": 1, "passage_id": passage_id}],
+                }
+            ],
+            "coverage": [{"part_id": "P1", "claim_indices": [0]}],
+        }
+    )
+    service, _ = answer_service(output, [RankedCandidate(candidate(), 0.9)])
+    trace: dict[str, Any] = {}
+    result = service.answer(DocumentAnswerRequest(query="Explain health checks"), trace=trace)
+    assert result.status == expected
+    assert trace["context"]["sources"][0]["passages"][0]["text"] == EVIDENCE
+
+
+def test_named_example_rejects_procedure_from_another_source() -> None:
+    target = replace(
+        candidate("target", "This example processes tasks; no removal procedure is supplied."),
+        source="true_data/task_queue.txt",
+    )
+    unrelated = replace(
+        candidate("other", "Remove the tutorial deployment with kubectl delete deployment demo."),
+        source="true_data/web_service.txt",
+    )
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {"text": "Delete the deployment.", "evidence": [{"citation": 2, "passage_id": 1}]}
+            ],
+            "coverage": [{"part_id": "P1", "claim_indices": [0]}],
+        }
+    )
+    service, _ = answer_service(
+        output, [RankedCandidate(target, 0.9), RankedCandidate(unrelated, 0.8)]
+    )
+    result = service.answer(
+        DocumentAnswerRequest(query="How do I clean up the task-queue example?")
+    )
+    assert result.reason == "unverified_evidence" and not result.sources
+
+
+def test_explicit_comparison_can_use_multiple_example_sources() -> None:
+    target = replace(candidate("target"), source="true_data/task_queue.txt")
+    other = replace(candidate("other"), source="true_data/web_service.txt")
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Both procedures require a health check.",
+                    "evidence": [
+                        {"citation": 1, "passage_id": 1},
+                        {"citation": 2, "passage_id": 1},
+                    ],
+                }
+            ],
+            "coverage": [{"part_id": "P1", "claim_indices": [0]}],
+        }
+    )
+    service, _ = answer_service(output, [RankedCandidate(target, 0.9), RankedCandidate(other, 0.8)])
+    result = service.answer(
+        DocumentAnswerRequest(query="Compare the task-queue example with the web service")
+    )
+    assert result.status == "answered" and len(result.sources) == 2
+
+
+@pytest.mark.parametrize(
+    "claim,evidence,rejected",
+    [
+        (
+            "Workers atomically acquire tasks without duplication.",
+            "Workers lease tasks and mark completion.",
+            True,
+        ),
+        ("Tasks are not duplicated across workers.", "Each worker processes one task.", True),
+        ("Execution is exactly-once.", "The API does not guarantee exactly-once execution.", True),
+        ("The API does not guarantee exactly-once execution.", "Workers lease tasks.", False),
+        ("Acquisition is atomic.", "The acquisition operation is atomic.", False),
+    ],
+)
+def test_reliability_assertions_require_positive_evidence(
+    claim: str, evidence: str, rejected: bool
+) -> None:
+    assert unsupported_guarantee(claim, evidence) is rejected
+
+
+def test_unsupported_guarantee_does_not_discard_supported_mechanism() -> None:
+    evidence = "Workers lease tasks then mark them complete."
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Workers lease tasks and mark completion.",
+                    "evidence": [{"citation": 1, "passage_id": 1}],
+                },
+                {
+                    "text": "Workers atomically retrieve tasks, ensuring they are not duplicated.",
+                    "evidence": [{"citation": 1, "passage_id": 1}],
+                },
+            ],
+            "coverage": [{"part_id": "P1", "claim_indices": [0, 1]}],
+            "unanswered_aspects": [],
+        }
+    )
+    service, chat = answer_service(output, [RankedCandidate(candidate(text=evidence), 0.9)])
+    trace: dict[str, Any] = {}
+    response = service.answer(
+        DocumentAnswerRequest(query="Explain worker coordination"), trace=trace
+    )
+    assert response.status == "answered" and "lease tasks" in response.answer
+    assert "atomically" not in response.answer and "not duplicated" not in response.answer
+    assert trace["claim_rejection_reasons"] == {1: "unsupported_reliability_guarantee"}
+    assert chat.calls == 1
+
+
+def test_document_service_uses_strict_schema_with_unchanged_response_contract() -> None:
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {"text": "Perform a health check.", "evidence": [{"citation": 1, "passage_id": 1}]},
+            ],
+            "coverage": [{"part_id": "P1", "claim_indices": [0]}],
+            "unanswered_aspects": [],
+        }
+    )
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": output}, "finish_reason": "stop"}]}
+        )
+
+    service, _ = answer_service(output, [RankedCandidate(candidate(), 0.9)])
+    service.clients = {
+        "groq": HTTPChatClient(
+            "groq", service.generation_settings, transport=httpx.MockTransport(handler)
+        )
+    }
+    result = service.answer(DocumentAnswerRequest(query="Explain health checks"))
+    assert result.status == "answered" and result.answer.endswith("[1]")
+    assert captured[0]["response_format"]["json_schema"]["strict"] is True
+
+    def check(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "object":
+                assert set(node["required"]) == set(node["properties"])
+                assert node["additionalProperties"] is False
+            for value in node.values():
+                check(value)
+        elif isinstance(node, list):
+            for value in node:
+                check(value)
+
+    schema = document_response_schema()
+    check(schema)
+    assert schema["$defs"]["DocumentSelectedClaim"]["properties"]["evidence"]["maxItems"] == 3
+    assert "source" not in schema["$defs"]["DocumentSelectedClaim"]["properties"]
+
+
+@pytest.mark.parametrize(
+    "evidence,rejected",
+    [
+        ("Components include a dispatcher and a monitor. The system selects a worker.", True),
+        ("The dispatcher decides which worker receives a task.", False),
+    ],
+)
+def test_selection_responsibility_needs_more_than_component_membership(
+    evidence: str, rejected: bool
+) -> None:
+    assert (
+        unsupported_selection_role("The dispatcher service selects a worker.", evidence) is rejected
+    )
+
+
+def test_command_answer_includes_literal_output_definitions_without_another_call() -> None:
+    source = "Use inspect-task to inspect execution. This output shows: STATE: Current task state ELAPSED: Running time OWNER: Task owner If the state is pending, wait."
+    output = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Use inspect-task to inspect execution.",
+                    "evidence": [{"citation": 1, "passage_id": 1}],
+                },
+            ],
+            "coverage": [{"part_id": "P1", "claim_indices": [0]}],
+            "unanswered_aspects": [],
+        }
+    )
+    service, chat = answer_service(output, [RankedCandidate(candidate(text=source), 0.9)])
+    response = service.answer(DocumentAnswerRequest(query="Which command shows task status?"))
+    assert response.status == "answered"
+    assert "STATE: Current task state ELAPSED: Running time OWNER: Task owner" in response.answer
+    assert response.answer.endswith("[1]")
+    assert "If the state" not in response.answer
+    assert chat.calls == 1
 
 
 class FakeDocumentStore:

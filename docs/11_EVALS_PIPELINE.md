@@ -1,5 +1,12 @@
 # 11 — Evaluation Pipeline
 
+Current milestone: Phase 4 is provisionally closed. The latest recorded validation passed 327
+tests with 6 expected integration skips, plus lint, formatting, typing, notebook and whitespace
+checks. `targeted_repairs_v4b` completed 10/10 generation/judging executions; semantic acceptance
+is not implied. Q038, Q045, Q048 and Q052 remain open limitations. Existing commands below are
+reference procedures, not authorization for another evaluation cycle. See
+[Phase 5/6 planning](12_QUALITY_AND_PERSISTENCE_PLAN.md).
+
 ## Status
 
 The evaluation pipeline is implemented as explicit offline scripts. It is separate from the runtime
@@ -64,6 +71,12 @@ uv run python scripts/review_documents.py --review primary
 # Run separately for an independent reviewer, optionally on another local port
 uv run python scripts/review_documents.py --review secondary --port 8766
 
+# Prepare and review only candidates explicitly flagged in ambiguous_cases.json
+uv run python scripts/review_documents.py --prepare-targeted
+uv run python scripts/review_documents.py --review targeted --port 8765
+uv run python scripts/review_documents.py --finalize-targeted
+uv run python scripts/review_documents.py --correct-project-owner-provenance
+
 uv run --extra documents --extra retrieval python scripts/evaluate_documents.py score
 
 # Explicit paired Groq generation, followed by offline final reporting
@@ -83,6 +96,16 @@ The local review interface binds only to `127.0.0.1`, saves each judgment atomic
 first unfinished row, and enforces one reviewer identity per worksheet. It is an offline evaluation
 tool and is not mounted in the production API.
 
+The targeted audit command deduplicates the candidate IDs in `ambiguous_cases.json`, preserves their
+source worksheet order, and clears prior reviewer, relevance, and reason fields. Previous decisions
+are stored separately in `relevance_review_targeted_key.jsonl`; the browser interface never returns
+that comparison key. Preparation refuses to overwrite an existing targeted audit.
+Finalization verifies the frozen input hashes and immutable worksheet fields, compares the completed
+human recheck with the hidden prior decisions, and writes `relevance_review_primary_validated.jsonl`
+plus `targeted_review_comparison.json`. The provenance-correction command records the confirmed full
+project-owner human review, distinguishes the targeted second human pass, and refreshes affected
+hashes without changing relevance labels.
+
 The score report includes nDCG@5, pooled Recall@10, Precision@5, MRR, latency, deterministic paired
 bootstrap intervals, and the frozen quality-balanced winner rule. A qualifying challenger is then
 compared with the baseline on 40 blinded Groq answer pairs, including mixed, no-answer, and unsafe
@@ -90,6 +113,22 @@ controls. Raw artifacts stay under ignored `data/semantic_evaluation/v1/`; aggre
 must retain their hashes and evaluation caveats.
 
 ## Retrieval evaluation flow
+
+### Baseline answer evaluation after retaining the retriever
+
+Run `uv run --extra documents --extra retrieval python -m scripts.evaluate_baseline_answers --live`.
+Use `--limit 3` for a pilot, then omit it to resume the frozen 40-query subset. This invokes
+Groq for document answering and advisory judging, reusing saved retrieval results. The paired
+challenger workflow remains separate. Artifacts live in `baseline_generation/` under the evaluation
+root: configuration fingerprints, append-only answer/judge runs, aggregate report, and a human
+review packet containing flagged answers and five passing examples. Never edit the frozen inputs
+between resumes. The report identifies this as document-service evaluation, excluding live
+orchestration and routing. Judge scores use the generator's configured Groq model and require human
+verification; error-attribution categories are hypotheses, not established root causes.
+
+The fixed judge rubric covers faithfulness, relevance, completeness, citation support, and
+abstention, with grades 0–2. Automatic acceptance requires all five grades to equal 2 and valid
+citation references. This is a per-answer screening rule, not a production release certificate.
 
 ```text
 development split
@@ -238,6 +277,72 @@ Never remove a lock without checking the recorded process. An uncertain provider
 automatically resent because remote completion may have occurred.
 
 ## Quality gates
+
+### Re-evaluating document answer fixes
+
+Keep the original `baseline_generation` directory immutable. Run a challenger against the
+same frozen queries and cached retrieval in a separate output directory:
+
+```powershell
+uv run --extra documents --extra retrieval python -m scripts.evaluate_baseline_answers `
+  --live --output-name targeted_repairs_v4b `
+  --query-ids doc-q0019 doc-q0038 doc-q0045 doc-q0048 doc-q0049 `
+    doc-q0052 doc-q0053 doc-q0054 doc-q0055 doc-q0056
+```
+
+This calls Groq for generation and advisory judging; it does not query Qdrant or Jina or
+ingest documents. Resume with the same command. Completed judgments are skipped, and
+saved answers are reused when only judging remains. Configuration fingerprints prevent
+mixing different implementations in one output directory.
+
+Omit `--query-ids` for the entire frozen cohort in a new output directory. The explicit
+subset is validated against that cohort and frozen into its own manifest. Reference answers
+are evaluation targets only; the generator receives the question and cached retrieval.
+
+The v4 document prompt asks for supported partial answers, request-part coverage, precise
+terminology, and evidence from the correct source/example. The server adds existing
+credential-refusal notices and evidence-gap notices. A bad quotation invalidates its claim;
+other verified claims can survive. The model selects server-assigned literal passage IDs,
+avoiding quotation-copy errors. Legacy quote payloads still normalize whitespace on both
+sides without accepting approximate quotations. Malformed payloads and invalid coverage
+fail closed. Explicit named examples can restrict supporting sources when a two-word
+filename phrase matches the requested example; explicit comparisons retain multiple sources.
+This scope check is conservative and heuristic, not general semantic entailment verification.
+For Groq GPT-OSS models, document generation and advisory judging opt into strict JSON-schema
+decoding. All object properties are required and additional properties are forbidden; runtime
+validation remains in place. Other provider contracts retain their existing JSON mode. Schema
+bytes count toward token admission, and retry hints wait until enough reservations expire to
+satisfy both token and request limits. There are no extra generation or retrieval calls.
+
+A narrow runtime check also rejects atomicity, exactly-once, duplicate-free and guarantee
+assertions when the selected evidence does not positively state the corresponding property.
+It preserves other verified claims and records the rejection reason. This is a lexical guard
+against unsupported reliability promises, not a substitute for semantic citation review.
+Strict decoding prevents malformed shapes; it does not establish factual correctness.
+Simple selection-role claims also require the named subject and a selection action in the
+same cited evidence sentence; a component list alone is insufficient. This check is lexical
+and may reject paraphrases. For command/status questions, explicit output-field definitions
+in an already-cited section can be appended verbatim within the existing passage-size bound.
+This supplies documented details without extra model calls or benchmark-specific answers.
+Quote presence is not proof of semantic entailment: citation accuracy still requires review.
+
+Each challenger row includes an opt-in `generation_trace`: the exact constructed context,
+omitted citation IDs, PII-redacted completion, and validation diagnostics. These local review
+artifacts contain document content and are not part of the public response contract. Use
+them to distinguish candidate retrieval gaps, context-budget omissions, and rejected claims.
+Existing baseline rows lack completion traces. Original context can be reconstructed from
+frozen inputs only when its SHA-256 matches the recorded response hash; this establishes
+delivered evidence but does not establish why an unrecorded completion failed validation.
+
+The completed personal human review covers 26 selected baseline cases (flagged cases plus
+pass samples), not an unbiased estimate of all-query accuracy. Preserve original human
+verdicts separately from subsequent diagnostic findings. The exact-context audit matches
+all 40 baseline hashes and shows previously omitted evidence for Q003, Q045, and Q050.
+The project owner reconsidered all three against that context and approved incorrect-abstention
+verdicts; each original decision remains in the worksheet's `review_history` field.
+Advisory judge scores do not
+replace human decisions. OCR, embedding changes, reingestion, and retrieval architecture
+changes are outside this targeted generation repair.
 
 After changing evaluation code or fixtures:
 

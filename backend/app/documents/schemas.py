@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.documents.models import DatasetType
 from app.generation.config import Provider
@@ -81,7 +81,14 @@ class DocumentHealthResponse(BaseModel):
 class DocumentEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     citation: int = Field(ge=1, le=10)
-    quote: str = Field(min_length=12, max_length=600)
+    quote: str | None = Field(default=None, min_length=12, max_length=600)
+    passage_id: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def evidence_reference(self) -> DocumentEvidence:
+        if self.quote is None and self.passage_id is None:
+            raise ValueError("Evidence needs a quotation or a supplied passage ID")
+        return self
 
 
 class DocumentClaim(BaseModel):
@@ -90,10 +97,67 @@ class DocumentClaim(BaseModel):
     evidence: list[DocumentEvidence] = Field(min_length=1, max_length=3)
 
 
+class DocumentPartCoverage(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    part_id: str = Field(min_length=1, max_length=10)
+    claim_indices: list[int] = Field(default_factory=list, max_length=5)
+
+
 class DocumentGeneratedPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     status: Literal["answered", "insufficient_evidence"]
     claims: list[DocumentClaim] = Field(max_length=5)
+    coverage: list[DocumentPartCoverage] = Field(default_factory=list, max_length=30)
+    unanswered_aspects: list[str] = Field(default_factory=list, max_length=5)
+
+    @field_validator("unanswered_aspects")
+    @classmethod
+    def bounded_aspects(cls, values: list[str]) -> list[str]:
+        if any(not value.strip() or len(value) > 300 for value in values):
+            raise ValueError("Missing aspects must be short descriptions")
+        return values
+
+
+class DocumentSelectedEvidence(BaseModel):
+    """Transport schema: generation selects passages, never copies quotations."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    citation: int = Field(ge=1, le=10)
+    passage_id: int = Field(ge=1)
+
+
+class DocumentSelectedClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    text: str = Field(min_length=3, max_length=1200)
+    evidence: list[DocumentSelectedEvidence] = Field(min_length=1, max_length=3)
+
+
+class DocumentStructuredPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: Literal["answered", "insufficient_evidence"]
+    claims: list[DocumentSelectedClaim] = Field(max_length=5)
+    coverage: list[DocumentPartCoverage] = Field(max_length=30)
+    unanswered_aspects: list[str] = Field(max_length=5)
+
+
+def document_response_schema() -> dict[str, Any]:
+    """Make every transport property required, retaining runtime compatibility defaults."""
+
+    def strict(node: Any) -> Any:
+        if isinstance(node, list):
+            return [strict(value) for value in node]
+        if not isinstance(node, dict):
+            return node
+        result = {
+            key: strict(value) for key, value in node.items() if key not in {"title", "default"}
+        }
+        if result.get("type") == "object":
+            result["required"] = list(result["properties"])
+            result["additionalProperties"] = False
+        return result
+
+    schema: dict[str, Any] = strict(DocumentStructuredPayload.model_json_schema())
+    return schema
 
 
 class DocumentAnswerResponse(BaseModel):

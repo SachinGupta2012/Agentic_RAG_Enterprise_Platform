@@ -2,9 +2,12 @@
 
 ## Status
 
-Implemented through Phase 4. The backend is suitable for bounded development and evaluation. It is
-currently operated as a single-user system. Durable workflow persistence, a frontend, and completed
-independent semantic-quality validation remain outside the current milestone.
+Implemented through Phase 4, now provisionally closed with known semantic limitations. The backend
+is suitable for bounded development and evaluation in single-user scope. Phase 5 will record quality
+acceptance; Phase 6 persistence is implemented, migrated and live-validated on Neon, with local
+activation complete. See [Durable Persistence](13_DURABLE_PERSISTENCE.md) for operating details.
+See [the phase plan](12_QUALITY_AND_PERSISTENCE_PLAN.md) for the latest recorded validation,
+limitations, database design and acceptance criteria. A frontend remains outside these phases.
 
 ## Purpose
 
@@ -147,7 +150,8 @@ Routine automated tests still mock external services; live integrations remain o
 
 - The supported deployment scope is single-user. Authentication and tenant isolation would be
   required before exposing the service to multiple untrusted users.
-- Workflow and knowledge-proposal state are request-local and not durably persisted.
+- Live graph state remains request-local; new conversation APIs persist terminal results, history,
+  citations and feedback. Partial graph execution is not resumed after restart.
 - Structural QA proves schema, provenance, quotation, and request-part coverage—not general semantic
   correctness.
 - Request classification is deterministic and bounded by its reviewed patterns.

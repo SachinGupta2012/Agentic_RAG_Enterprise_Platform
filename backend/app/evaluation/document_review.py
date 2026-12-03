@@ -6,6 +6,7 @@ import os
 import threading
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -13,13 +14,14 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
-from app.evaluation.jsonl import read_jsonl, write_jsonl
+from app.evaluation.jsonl import read_json, read_jsonl, sha256_file, write_json, write_jsonl
 
-ReviewKind = Literal["primary", "secondary"]
+ReviewKind = Literal["primary", "secondary", "targeted"]
 
 _REVIEW_FILES: dict[ReviewKind, str] = {
     "primary": "relevance_review_primary.jsonl",
     "secondary": "relevance_review_secondary.jsonl",
+    "targeted": "relevance_review_targeted.jsonl",
 }
 _VISIBLE_FIELDS = (
     "review_id",
@@ -57,6 +59,444 @@ class ReviewDataError(ValueError):
 
 class ReviewerConflict(ValueError):
     """Raised when a worksheet would contain multiple reviewer identities."""
+
+
+def build_targeted_review(root: Path) -> dict[str, Any]:
+    """Create a label-blinded worksheet for candidates flagged as ambiguous."""
+
+    resolved_root = root.resolve()
+    if "tickets_eval.parquet" in resolved_root.as_posix().casefold():
+        raise ReviewDataError("protected evaluation data is outside this workflow")
+    source_path = resolved_root / "relevance_review_primary_reviewed.jsonl"
+    ambiguous_path = resolved_root / "ambiguous_cases.json"
+    evidence_path = resolved_root / "review_evidence.json"
+    target_path = resolved_root / _REVIEW_FILES["targeted"]
+    key_path = resolved_root / "relevance_review_targeted_key.jsonl"
+    manifest_path = resolved_root / "targeted_review_manifest.json"
+    inputs = (source_path, ambiguous_path, evidence_path)
+    missing_inputs = [path.name for path in inputs if not path.is_file()]
+    if missing_inputs:
+        raise FileNotFoundError(f"targeted review inputs are missing: {', '.join(missing_inputs)}")
+    outputs = (target_path, key_path, manifest_path)
+    existing_outputs = [path.name for path in outputs if path.exists()]
+    if existing_outputs:
+        raise FileExistsError(
+            f"targeted review artifacts already exist: {', '.join(existing_outputs)}"
+        )
+
+    source_rows = read_jsonl(source_path)
+    source_by_id: dict[str, dict[str, Any]] = {}
+    for row in source_rows:
+        review_id = str(row.get("review_id") or "")
+        if not review_id or review_id in source_by_id:
+            raise ReviewDataError("reviewed primary worksheet has invalid or duplicate review IDs")
+        source_by_id[review_id] = row
+    ambiguous = read_json(ambiguous_path)
+    if not isinstance(ambiguous, dict) or not isinstance(ambiguous.get("cases"), list):
+        raise ReviewDataError("ambiguous_cases.json must contain a cases array")
+    selected_ids = {
+        str(review_id)
+        for case in ambiguous["cases"]
+        if isinstance(case, dict)
+        for review_id in case.get("candidate_review_ids", [])
+        if str(review_id).strip()
+    }
+    if not selected_ids:
+        raise ReviewDataError("ambiguous cases do not identify any review candidates")
+    unknown_ids = sorted(selected_ids - source_by_id.keys())
+    if unknown_ids:
+        sample = ", ".join(unknown_ids[:5])
+        raise ReviewDataError(f"ambiguous cases reference unknown review IDs: {sample}")
+
+    evidence = read_json(evidence_path)
+    if not isinstance(evidence, dict) or not isinstance(evidence.get("reviews"), list):
+        raise ReviewDataError("review_evidence.json must contain a reviews array")
+    evidence_by_id = {
+        str(row.get("review_id")): row
+        for row in evidence["reviews"]
+        if isinstance(row, dict) and row.get("review_id")
+    }
+    missing_evidence = sorted(selected_ids - evidence_by_id.keys())
+    if missing_evidence:
+        sample = ", ".join(missing_evidence[:5])
+        raise ReviewDataError(f"targeted candidates are missing evidence records: {sample}")
+
+    targeted_rows: list[dict[str, Any]] = []
+    comparison_rows: list[dict[str, Any]] = []
+    for source_row in source_rows:
+        review_id = str(source_row["review_id"])
+        if review_id not in selected_ids:
+            continue
+        targeted_rows.append(
+            {
+                **source_row,
+                "reviewer": "",
+                "relevance": None,
+                "reason": "",
+            }
+        )
+        comparison_rows.append(
+            {
+                "review_id": review_id,
+                "query_id": source_row["query_id"],
+                "chunk_id": source_row["chunk_id"],
+                "prior_reviewer": source_row.get("reviewer", ""),
+                "prior_relevance": source_row.get("relevance"),
+                "prior_reason": source_row.get("reason", ""),
+                "prior_origin": evidence_by_id[review_id].get("review_origin", "unknown"),
+            }
+        )
+    if len(targeted_rows) != len(selected_ids):
+        raise ReviewDataError("targeted worksheet does not cover every selected candidate")
+
+    _atomic_write_jsonl(target_path, targeted_rows)
+    _atomic_write_jsonl(key_path, comparison_rows)
+    manifest: dict[str, Any] = {
+        "manifest_version": "targeted-document-review-v1",
+        "created_at": datetime.now(UTC).isoformat(),
+        "source_reviewed_sha256": sha256_file(source_path),
+        "ambiguous_cases_sha256": sha256_file(ambiguous_path),
+        "review_evidence_sha256": sha256_file(evidence_path),
+        "targeted_review_sha256": sha256_file(target_path),
+        "comparison_key_sha256": sha256_file(key_path),
+        "targeted_rows": len(targeted_rows),
+        "unique_queries": len({str(row["query_id"]) for row in targeted_rows}),
+        "blinded_fields": ["reviewer", "relevance", "reason"],
+    }
+    _atomic_write_json(manifest_path, manifest)
+    return manifest
+
+
+def finalize_targeted_review(root: Path) -> dict[str, Any]:
+    """Validate a completed targeted audit and create a provenance-correct primary candidate."""
+
+    resolved_root = root.resolve()
+    if "tickets_eval.parquet" in resolved_root.as_posix().casefold():
+        raise ReviewDataError("protected evaluation data is outside this workflow")
+    source_path = resolved_root / "relevance_review_primary_reviewed.jsonl"
+    targeted_path = resolved_root / _REVIEW_FILES["targeted"]
+    key_path = resolved_root / "relevance_review_targeted_key.jsonl"
+    evidence_path = resolved_root / "review_evidence.json"
+    ambiguous_path = resolved_root / "ambiguous_cases.json"
+    manifest_path = resolved_root / "targeted_review_manifest.json"
+    validated_path = resolved_root / "relevance_review_primary_validated.jsonl"
+    report_path = resolved_root / "targeted_review_comparison.json"
+    required = (
+        source_path,
+        targeted_path,
+        key_path,
+        evidence_path,
+        ambiguous_path,
+        manifest_path,
+    )
+    missing = [path.name for path in required if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"targeted finalization inputs are missing: {', '.join(missing)}")
+    outputs = (validated_path, report_path)
+    existing = [path.name for path in outputs if path.exists()]
+    if existing:
+        raise FileExistsError(
+            f"targeted finalization artifacts already exist: {', '.join(existing)}"
+        )
+
+    manifest = read_json(manifest_path)
+    if not isinstance(manifest, dict) or manifest.get("manifest_version") != (
+        "targeted-document-review-v1"
+    ):
+        raise ReviewDataError("targeted review manifest is invalid")
+    expected_hashes = {
+        source_path: manifest.get("source_reviewed_sha256"),
+        ambiguous_path: manifest.get("ambiguous_cases_sha256"),
+        evidence_path: manifest.get("review_evidence_sha256"),
+        key_path: manifest.get("comparison_key_sha256"),
+    }
+    changed_inputs = [
+        path.name for path, digest in expected_hashes.items() if sha256_file(path) != digest
+    ]
+    if changed_inputs:
+        raise ReviewDataError(f"targeted review inputs changed: {', '.join(changed_inputs)}")
+
+    source_rows = read_jsonl(source_path)
+    targeted_rows = read_jsonl(targeted_path)
+    key_rows = read_jsonl(key_path)
+    if len(targeted_rows) != int(manifest.get("targeted_rows", 0)):
+        raise ReviewDataError("completed targeted worksheet row count changed")
+    source_by_id = _unique_rows_by_id(source_rows, "reviewed primary worksheet")
+    targeted_by_id = _unique_rows_by_id(targeted_rows, "targeted worksheet")
+    key_by_id = _unique_rows_by_id(key_rows, "targeted comparison key")
+    if targeted_by_id.keys() != key_by_id.keys():
+        raise ReviewDataError("targeted worksheet and comparison key do not cover the same IDs")
+
+    mutable_fields = {"reviewer", "relevance", "reason"}
+    reviewers: set[str] = set()
+    for review_id, row in targeted_by_id.items():
+        source_row = source_by_id.get(review_id)
+        if source_row is None:
+            raise ReviewDataError(f"targeted worksheet contains unknown review ID: {review_id}")
+        if row.keys() != source_row.keys():
+            raise ReviewDataError(f"targeted worksheet fields changed for {review_id}")
+        for field in row.keys() - mutable_fields:
+            if row[field] != source_row[field]:
+                raise ReviewDataError(f"targeted immutable field changed: {review_id}.{field}")
+        try:
+            submission = ReviewSubmission.model_validate(
+                {
+                    "reviewer": row.get("reviewer"),
+                    "relevance": row.get("relevance"),
+                    "reason": row.get("reason", ""),
+                }
+            )
+        except ValueError as exc:
+            raise ReviewDataError(f"targeted review is incomplete for {review_id}") from exc
+        reviewers.add(submission.reviewer)
+    if len(reviewers) != 1:
+        raise ReviewDataError("targeted worksheet must contain exactly one reviewer identity")
+
+    evidence = read_json(evidence_path)
+    if not isinstance(evidence, dict) or not isinstance(evidence.get("reviews"), list):
+        raise ReviewDataError("review_evidence.json must contain a reviews array")
+    evidence_by_id = {
+        str(row.get("review_id")): row
+        for row in evidence["reviews"]
+        if isinstance(row, dict) and row.get("review_id")
+    }
+    if source_by_id.keys() - evidence_by_id.keys():
+        raise ReviewDataError("review evidence does not cover the full primary worksheet")
+
+    prior_labels: list[int] = []
+    human_labels: list[int] = []
+    disagreements: list[dict[str, Any]] = []
+    confusion = {str(prior): {str(human): 0 for human in range(3)} for prior in range(3)}
+    for review_id, row in targeted_by_id.items():
+        key = key_by_id[review_id]
+        prior = key.get("prior_relevance")
+        human = row.get("relevance")
+        if prior not in (0, 1, 2) or human not in (0, 1, 2):
+            raise ReviewDataError(f"comparison labels are invalid for {review_id}")
+        prior_label = int(prior)
+        human_label = int(human)
+        prior_labels.append(prior_label)
+        human_labels.append(human_label)
+        confusion[str(prior_label)][str(human_label)] += 1
+        if prior_label != human_label:
+            disagreements.append(
+                {
+                    "review_id": review_id,
+                    "query_id": row["query_id"],
+                    "chunk_id": row["chunk_id"],
+                    "prior_relevance": prior_label,
+                    "human_relevance": human_label,
+                    "prior_reason": key.get("prior_reason", ""),
+                    "human_reason": row.get("reason", ""),
+                    "human_reviewer": row["reviewer"],
+                    "prior_origin": key.get("prior_origin", "unknown"),
+                }
+            )
+
+    validated_rows: list[dict[str, Any]] = []
+    provenance_counts: dict[str, int] = {}
+    for source_row in source_rows:
+        review_id = str(source_row["review_id"])
+        if review_id in targeted_by_id:
+            targeted = targeted_by_id[review_id]
+            validated = {
+                **source_row,
+                "reviewer": targeted["reviewer"],
+                "relevance": targeted["relevance"],
+                "reason": targeted.get("reason", ""),
+            }
+            provenance = "project_owner_human_review_rechecked"
+        else:
+            validated = dict(source_row)
+            provenance = "project_owner_human_review"
+        validated_rows.append(validated)
+        provenance_counts[provenance] = provenance_counts.get(provenance, 0) + 1
+
+    _atomic_write_jsonl(validated_path, validated_rows)
+    exact_agreements = len(targeted_rows) - len(disagreements)
+    prior_has_variance = len(set(prior_labels)) > 1
+    human_has_variance = len(set(human_labels)) > 1
+    report: dict[str, Any] = {
+        "report_version": "targeted-document-review-comparison-v1",
+        "created_at": datetime.now(UTC).isoformat(),
+        "reviewer": next(iter(reviewers)),
+        "rows": len(targeted_rows),
+        "unique_queries": len({str(row["query_id"]) for row in targeted_rows}),
+        "exact_agreements": exact_agreements,
+        "disagreements": len(disagreements),
+        "exact_agreement_rate": round(exact_agreements / len(targeted_rows), 4),
+        "weighted_cohen_kappa": None,
+        "kappa_interpretation": (
+            "not_identifiable_prior_single_class"
+            if not prior_has_variance
+            else "not_identifiable_human_single_class"
+            if not human_has_variance
+            else "not_computed_for_targeted_nonrandom_sample"
+        ),
+        "prior_label_distribution": _label_distribution(prior_labels),
+        "human_label_distribution": _label_distribution(human_labels),
+        "confusion_matrix_prior_by_human": confusion,
+        "disagreement_rows": disagreements,
+        "provenance_counts": provenance_counts,
+        "primary_review_provenance": {"project_owner_human_review": len(source_rows)},
+        "verification_counts": {"targeted_human_recheck": len(targeted_rows)},
+        "source_reviewed_sha256": sha256_file(source_path),
+        "completed_targeted_sha256": sha256_file(targeted_path),
+        "comparison_key_sha256": sha256_file(key_path),
+        "validated_primary_sha256": sha256_file(validated_path),
+        "protected_evaluation_data_read": False,
+    }
+    _atomic_write_json(report_path, report)
+    return report
+
+
+def correct_project_owner_provenance(root: Path) -> dict[str, Any]:
+    """Record confirmed full project-owner human review and refresh derived artifacts."""
+
+    resolved_root = root.resolve()
+    source_path = resolved_root / "relevance_review_primary_reviewed.jsonl"
+    evidence_path = resolved_root / "review_evidence.json"
+    ambiguous_path = resolved_root / "ambiguous_cases.json"
+    targeted_path = resolved_root / _REVIEW_FILES["targeted"]
+    key_path = resolved_root / "relevance_review_targeted_key.jsonl"
+    manifest_path = resolved_root / "targeted_review_manifest.json"
+    validated_path = resolved_root / "relevance_review_primary_validated.jsonl"
+    report_path = resolved_root / "targeted_review_comparison.json"
+    required = (
+        source_path,
+        evidence_path,
+        ambiguous_path,
+        targeted_path,
+        key_path,
+        manifest_path,
+        validated_path,
+        report_path,
+    )
+    missing = [path.name for path in required if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"provenance correction inputs are missing: {', '.join(missing)}")
+
+    source_rows = read_jsonl(source_path)
+    source_by_id = _unique_rows_by_id(source_rows, "reviewed primary worksheet")
+    reviewers = {
+        str(row.get("reviewer") or "").strip()
+        for row in source_rows
+        if str(row.get("reviewer") or "").strip()
+    }
+    if len(reviewers) != 1 or any(row.get("relevance") not in (0, 1, 2) for row in source_rows):
+        raise ReviewDataError(
+            "full project-owner review must have one reviewer and complete labels"
+        )
+    reviewer = next(iter(reviewers))
+
+    evidence = read_json(evidence_path)
+    if not isinstance(evidence, dict) or not isinstance(evidence.get("reviews"), list):
+        raise ReviewDataError("review_evidence.json must contain a reviews array")
+    evidence_ids = {
+        str(row.get("review_id"))
+        for row in evidence["reviews"]
+        if isinstance(row, dict) and row.get("review_id")
+    }
+    if evidence_ids != source_by_id.keys():
+        raise ReviewDataError("review evidence must cover exactly the full primary worksheet")
+    evidence["method"] = (
+        "Project-owner candidate-level human review against local original source files. "
+        "Semantic relevance is graded against the visible snippet, with source locators and "
+        "supporting evidence retained for verification."
+    )
+    evidence["reviewer_attribution"] = (
+        f"All {len(source_rows)} primary rows were personally reviewed by {reviewer}. "
+        "The targeted worksheet is a separate human recheck of flagged candidates."
+    )
+    for row in evidence["reviews"]:
+        if isinstance(row, dict):
+            row["review_origin"] = "project_owner_human_review"
+    _atomic_write_json(evidence_path, evidence)
+
+    ambiguous = read_json(ambiguous_path)
+    if not isinstance(ambiguous, dict):
+        raise ReviewDataError("ambiguous_cases.json must be a JSON object")
+    ambiguous["methodology_note"] = (
+        "Flags for targeted human recheck and corpus/retrieval improvement, not changes to the "
+        "original expected_answerability field. The full primary worksheet was personally "
+        "reviewed by the project owner."
+    )
+    _atomic_write_json(ambiguous_path, ambiguous)
+
+    key_rows = read_jsonl(key_path)
+    for row in key_rows:
+        row["prior_origin"] = "project_owner_human_review"
+    _atomic_write_jsonl(key_path, key_rows)
+
+    manifest = read_json(manifest_path)
+    if not isinstance(manifest, dict):
+        raise ReviewDataError("targeted review manifest must be a JSON object")
+    manifest["source_reviewed_sha256"] = sha256_file(source_path)
+    manifest["review_evidence_sha256"] = sha256_file(evidence_path)
+    manifest["ambiguous_cases_sha256"] = sha256_file(ambiguous_path)
+    manifest["comparison_key_sha256"] = sha256_file(key_path)
+    manifest["provenance"] = "project_owner_human_review_with_targeted_human_recheck"
+    _atomic_write_json(manifest_path, manifest)
+
+    targeted_rows = read_jsonl(targeted_path)
+    targeted_by_id = _unique_rows_by_id(targeted_rows, "targeted worksheet")
+    validated_rows: list[dict[str, Any]] = []
+    for source_row in source_rows:
+        targeted = targeted_by_id.get(str(source_row["review_id"]))
+        if targeted is None:
+            validated_rows.append(dict(source_row))
+        else:
+            validated_rows.append(
+                {
+                    **source_row,
+                    "reviewer": targeted["reviewer"],
+                    "relevance": targeted["relevance"],
+                    "reason": targeted.get("reason", ""),
+                }
+            )
+    _atomic_write_jsonl(validated_path, validated_rows)
+
+    report = read_json(report_path)
+    if not isinstance(report, dict):
+        raise ReviewDataError("targeted comparison report must be a JSON object")
+    for row in report.get("disagreement_rows", []):
+        if isinstance(row, dict):
+            row["prior_origin"] = "project_owner_human_review"
+    rechecked = len(targeted_rows)
+    report["provenance_counts"] = {
+        "project_owner_human_review": len(source_rows) - rechecked,
+        "project_owner_human_review_rechecked": rechecked,
+    }
+    report["primary_review_provenance"] = {"project_owner_human_review": len(source_rows)}
+    report["verification_counts"] = {"targeted_human_recheck": rechecked}
+    report["provenance_note"] = (
+        "All primary labels were personally reviewed by the project owner; the targeted audit "
+        "is a second human pass over flagged candidates."
+    )
+    report["source_reviewed_sha256"] = sha256_file(source_path)
+    report["comparison_key_sha256"] = sha256_file(key_path)
+    report["validated_primary_sha256"] = sha256_file(validated_path)
+    _atomic_write_json(report_path, report)
+    return {
+        "reviewer": reviewer,
+        "primary_human_rows": len(source_rows),
+        "targeted_human_rechecks": rechecked,
+        "validated_primary_sha256": report["validated_primary_sha256"],
+    }
+
+
+def _unique_rows_by_id(rows: list[dict[str, Any]], description: str) -> dict[str, dict[str, Any]]:
+    indexed: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        review_id = str(row.get("review_id") or "")
+        if not review_id or review_id in indexed:
+            raise ReviewDataError(f"{description} has invalid or duplicate review IDs")
+        indexed[review_id] = row
+    return indexed
+
+
+def _label_distribution(labels: list[int]) -> dict[str, int]:
+    return {str(grade): labels.count(grade) for grade in range(3)}
 
 
 class ReviewStore:
@@ -151,12 +591,25 @@ class ReviewStore:
             return self.state(selected)
 
     def _atomic_write(self, rows: list[dict[str, Any]]) -> None:
-        temporary = self.path.with_name(f".{self.path.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            write_jsonl(temporary, rows)
-            os.replace(temporary, self.path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        _atomic_write_jsonl(self.path, rows)
+
+
+def _atomic_write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        write_jsonl(temporary, rows)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        write_json(temporary, payload)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def create_review_app(root: Path, review_kind: ReviewKind) -> FastAPI:
@@ -355,7 +808,11 @@ _REVIEW_HTML = """<!doctype html>
   function render(nextState, forceReview = false) {
     state = nextState;
     const row = state.row;
-    ui.kind.textContent = state.review_kind === 'primary' ? 'Primary reviewer' : 'Independent secondary reviewer';
+    ui.kind.textContent = state.review_kind === 'primary'
+      ? 'Primary reviewer'
+      : state.review_kind === 'secondary'
+        ? 'Independent secondary reviewer'
+        : 'Targeted human audit';
     ui.progress.max = state.total;
     ui.progress.value = state.completed;
     ui.progressText.textContent = `${state.completed} / ${state.total}`;

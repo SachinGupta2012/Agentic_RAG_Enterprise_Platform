@@ -561,6 +561,7 @@ class Orchestrator:
         *,
         trusted_filters: RetrievalFilters | None = None,
         document_retriever: DocumentRetriever | None = None,
+        run_id: str | None = None,
     ) -> tuple[OrchestrationResult, int]:
         started = time.perf_counter()
         query, redactions = redact_pii(request.query)
@@ -576,7 +577,7 @@ class Orchestrator:
         safe_request = request.model_copy(update={"query": query, "filters": filters})
         provider = request.provider or generation.settings.provider
         data = WorkData(
-            run_id=str(uuid4()),
+            run_id=run_id or str(uuid4()),
             request=safe_request,
             original_query=query,
             query=query,

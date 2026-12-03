@@ -17,8 +17,13 @@ Phases 0–4 are implemented. The current backend provides:
 - offline retrieval, grounding, and authoritative policy evaluation tools.
 
 Phase 4 is provisionally closed. This is a development milestone, not a production-readiness claim.
-The current deployment scope is single-user. Durable PostgreSQL persistence, a frontend, and
-independently verified semantic quality remain future work.
+The current deployment scope is single-user. Phase 5 quality acceptance and Phase 6 durable
+PostgreSQL persistence are tracked in [the phase plan](docs/12_QUALITY_AND_PERSISTENCE_PLAN.md).
+Persistence is implemented, migrated and locally enabled on Neon, with four live persistence tests
+and a separate-process restart check passed. The Phase 4 closure checks passed 327 tests (6 skips);
+all 10 targeted generation/judging
+cases executed successfully. Q038, Q045, Q048 and Q052 remain known semantic limitations.
+A frontend and unconditional semantic-quality acceptance remain future work.
 
 ## Runtime flow
 
@@ -77,6 +82,8 @@ The API documentation is available at `http://127.0.0.1:8000/docs`.
 9. [LLM gateway](docs/09_LLM_GATEWAY.md)
 10. [Evaluations](docs/10_EVALS.md)
 11. [Evaluation pipeline](docs/11_EVALS_PIPELINE.md)
+12. [Quality acceptance and persistence plan](docs/12_QUALITY_AND_PERSISTENCE_PLAN.md)
+13. [Durable persistence](docs/13_DURABLE_PERSISTENCE.md)
 
 ## Common commands
 

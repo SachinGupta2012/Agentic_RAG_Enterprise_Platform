@@ -4,6 +4,11 @@
 
 This document lists failure modes and assumptions that are easy to miss during development.
 
+Phase 4 is provisionally closed with known semantic limitations: Q038 lacks dedicated scheduler
+evidence; Q045 still over-abstains despite available evidence; Q048 misses testing evidence and
+useful partial guidance; Q052 omits Job details coverage. The 10/10 targeted execution result is
+not a 10/10 semantic pass. See [the Phase 5/6 plan](12_QUALITY_AND_PERSISTENCE_PLAN.md).
+
 ## Environment and commands
 
 ### Use `uv`

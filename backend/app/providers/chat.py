@@ -83,7 +83,18 @@ class RequestBudget:
                 or sum(event.tokens for event in self._events) + tokens
                 > self.settings.tokens_per_minute
             ):
-                raise ProviderRateLimited(60 - (now - self._events[0].timestamp))
+                # Wait until BOTH limits admit the whole reservation. Expiring just
+                # the oldest event can still leave insufficient capacity for a retry.
+                remaining_tokens = sum(event.tokens for event in self._events)
+                remaining_requests = len(self._events)
+                for event in self._events:
+                    remaining_tokens -= event.tokens
+                    remaining_requests -= 1
+                    if (
+                        remaining_requests < self.settings.requests_per_minute
+                        and remaining_tokens + tokens <= self.settings.tokens_per_minute
+                    ):
+                        raise ProviderRateLimited(60 - (now - event.timestamp))
             reservation = Reservation(now, tokens)
             self._events.append(reservation)
             return reservation
@@ -115,6 +126,20 @@ class HTTPChatClient:
         self.sleep = sleep
 
     def complete(self, system: str, user: str) -> Completion:
+        return self._complete(system, user)
+
+    def complete_structured(self, system: str, user: str, schema: dict[str, Any]) -> Completion:
+        """Opt-in strict decoding for supported Groq models; other contracts stay unchanged."""
+        if self.provider != "groq" or self.model not in {
+            "openai/gpt-oss-20b",
+            "openai/gpt-oss-120b",
+        }:
+            return self.complete(system, user)
+        return self._complete(system, user, schema=schema)
+
+    def _complete(
+        self, system: str, user: str, *, schema: dict[str, Any] | None = None
+    ) -> Completion:
         if self.provider not in self.settings.enabled_providers or not self.settings.configured(
             self.provider
         ):
@@ -129,6 +154,15 @@ class HTTPChatClient:
             "max_tokens": self.settings.max_output_tokens,
             "response_format": {"type": "json_object"},
         }
+        if schema is not None:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "grounded_document_answer",
+                    "strict": True,
+                    "schema": schema,
+                },
+            }
         if self.provider == "groq":
             url = "https://api.groq.com/openai/v1/chat/completions"
             headers = {"Authorization": "Bearer " + self.settings.groq_api_key.get_secret_value()}
@@ -159,7 +193,14 @@ class HTTPChatClient:
                 "Authorization": "Bearer " + self.settings.cloudflare_api_token.get_secret_value()
             }
             payload.pop("model")
-        tokens = (len(system.encode()) + len(user.encode())) // 3 + self.settings.max_output_tokens
+        schema_bytes = (
+            len(json.dumps(payload["response_format"], separators=(",", ":")).encode())
+            if schema is not None
+            else 0
+        )
+        tokens = (
+            len(system.encode()) + len(user.encode()) + schema_bytes
+        ) // 3 + self.settings.max_output_tokens
         with httpx.Client(
             timeout=self.settings.timeout_seconds, transport=self.transport
         ) as client:

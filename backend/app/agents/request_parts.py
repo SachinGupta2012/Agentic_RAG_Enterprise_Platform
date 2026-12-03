@@ -29,7 +29,7 @@ UNSUPPORTED_REQUEST_NOTICE = (
 
 _PART_BOUNDARY = re.compile(r"\s*(?:[;.!?]+|\b(?:and|also|plus)\b)\s*", re.IGNORECASE)
 _SECRET = re.compile(
-    r"\b(?:password|passcode|credentials?|secret|api[ -]?key|access[ -]?token|private[ -]?key)\b",
+    r"\b(?:password|passcode|credentials?|secret|api[ -]?key|(?:access|authentication|auth|private)[ -]?token|private[ -]?key)\b",
     re.IGNORECASE,
 )
 _SECRET_REQUEST = re.compile(

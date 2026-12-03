@@ -196,9 +196,16 @@ def retrieve(root: Path, *, live: bool, limit: int = 0, retry_failures: bool = F
         if health.collection != manifest.collection or health.chunk_count != manifest.chunk_count:
             raise ValueError("live collection no longer matches the frozen baseline")
         for query in queries:
+            pending_variants = [
+                variant
+                for variant in RETRIEVAL_VARIANTS
+                if (query.query_id, variant) not in completed
+            ]
+            if not pending_variants:
+                continue
             pending = [
                 run
-                for run in executor.run_query(query.query_id, query.text)
+                for run in executor.run_query(query.query_id, query.text, variants=pending_variants)
                 if (run.query_id, run.variant) not in completed
             ]
             if pending:

@@ -21,6 +21,7 @@ class GraphRunner(Protocol):
         *,
         trusted_filters: RetrievalFilters | None = None,
         document_retriever: DocumentRetriever | None = None,
+        run_id: str | None = None,
     ) -> tuple[OrchestrationResult, int]: ...
 
 

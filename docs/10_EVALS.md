@@ -112,18 +112,19 @@ JSONL file remains the validation input.
 
 ## Remaining evaluation gaps
 
-1. Independent human verification of retrieval labels is incomplete.
-2. The full 150-query retrieval evaluation is deferred.
-3. A representative independent semantic benchmark for generated answers is not complete.
-4. The current scope is single-user; multi-user authentication and tenant policy are intentionally
-   deferred unless the deployment scope changes.
-5. Ticket-path FlashRank remains unimplemented; document-path Jina reranking has a completed
-   15-query project-owner review but still lacks a larger independent benchmark.
-6. Live validation covers one grounded document-answer scenario, not broad answer correctness or
-   production P95 latency.
+The document evaluation work has progressed beyond the pilot: query review, primary and targeted
+personal human review, secondary review, scoring and selected generated-answer reviews have been
+completed as recorded in the project history. The 26-case baseline human review is a selected
+sample, not an unbiased estimate of all-query accuracy. Historical ticket evaluation scope and
+document evaluation scope must not be conflated.
 
-The document semantic-evaluation framework now defines a frozen 75-query, six-variant retrieval
-comparison and a 40-query blinded paired-answer review. These gaps remain open until its query draft,
-human relevance labels, independent overlap, live measurements, and answer reviews are completed.
+The latest targeted repair run completed generation and judging for all 10 cases without execution
+failures. This does not establish 10 semantic passes. Q038, Q045, Q048 and Q052 remain known
+limitations; quality acceptance is conditional and `semantic_quality_verified` remains false.
+No further large evaluation is scheduled. The full 150-query ticket evaluation remains deferred;
+production latency and representative broad semantic accuracy are not established.
+
+Phase 5 will record acceptance against existing evidence, preserving frozen datasets, baselines,
+original judgments and review history. See [the phase plan](12_QUALITY_AND_PERSISTENCE_PLAN.md).
 
 See [Evaluation Pipeline](11_EVALS_PIPELINE.md) for commands and artifact flow.

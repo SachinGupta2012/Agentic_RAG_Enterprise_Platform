@@ -184,6 +184,64 @@ def test_budget_releases_unused_output_reservation() -> None:
     budget.reserve(4000)
 
 
+def test_budget_retry_waits_until_enough_tokens_expire() -> None:
+    now = [100.0]
+    budget = RequestBudget(settings(), clock=lambda: now[0])
+    budget.reserve(1000)
+    now[0] = 110
+    budget.reserve(4000)
+    now[0] = 111
+    with pytest.raises(ProviderRateLimited) as error:
+        budget.reserve(4000)
+    assert error.value.retry_after == 59  # The second reservation must expire too.
+    now[0] += error.value.retry_after
+    budget.reserve(4000)  # The advertised retry time really admits the request.
+
+
+def test_budget_retry_honors_request_limit_independently() -> None:
+    now = [100.0]
+    budget = RequestBudget(settings(requests_per_minute=2), clock=lambda: now[0])
+    budget.reserve(1000)
+    now[0] = 110
+    budget.reserve(1000)
+    now[0] = 111
+    with pytest.raises(ProviderRateLimited) as error:
+        budget.reserve(4000)
+    assert error.value.retry_after == 49
+    now[0] += error.value.retry_after
+    budget.reserve(4000)
+
+
+def test_structured_generation_is_opt_in_and_schema_tokens_are_budgeted() -> None:
+    requests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 10},
+            },
+        )
+
+    schema = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+    client = HTTPChatClient("groq", settings(), transport=httpx.MockTransport(handler))
+    client.complete_structured("Return JSON", "{}", schema)
+    client.complete("Return JSON", "{}")
+    assert requests[0]["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {"name": "grounded_document_answer", "strict": True, "schema": schema},
+    }
+    assert requests[1]["response_format"] == {"type": "json_object"}
+    bounded = HTTPChatClient(
+        "groq", settings(tokens_per_minute=2000), transport=httpx.MockTransport(handler)
+    )
+    with pytest.raises(ProviderError, match="token budget"):
+        bounded.complete_structured("Return JSON", "{}", {**schema, "description": "x" * 6000})
+    assert len(requests) == 2
+
+
 def test_citation_must_quote_resolution_not_customer_request() -> None:
     result = ResponseService(
         settings(), {"groq": FakeChat(answer(quote="Cannot sign in to my account."))}

@@ -14,6 +14,22 @@ silently expanding runtime limits.
 
 ## Application
 
+Phase 6 implements secret-valued `DATABASE_URL` (pooled runtime) and `DATABASE_DIRECT_URL`
+(direct migrations). Adding credentials does not activate persistence: explicitly migrate first,
+then enable `PERSISTENCE_ENABLED`. Migration and live validation have passed on the application
+branch, and persistence is now enabled in local `.env`; the example remains opt-in.
+See [Durable Persistence](13_DURABLE_PERSISTENCE.md).
+
+| Persistence variable | Default | Purpose |
+| --- | --- | --- |
+| `PERSISTENCE_ENABLED` | false | Enable new durable APIs and retention maintenance |
+| `DATABASE_SCHEMA` | rag_application | Isolated application table schema |
+| `DATABASE_POOL_SIZE` | 3 | Maximum runtime connections per process |
+| `DATABASE_TIMEOUT_SECONDS` | 10 | Connection, pool, statement and lock bounds |
+| `PERSISTENCE_RETENTION_DAYS` | 90 | Maximum conversation age, configurable downward |
+| `PERSISTENCE_CLEANUP_SECONDS` | 60 | Retention and interrupted-run sweep interval |
+| `PERSISTENCE_LEASE_SECONDS` | 300 | Run finalization deadline; must exceed graph timeout |
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `APP_NAME` | Enterprise Support Intelligence Platform | FastAPI title |
@@ -52,6 +68,8 @@ The configured dense dimension and vector names must match the existing collecti
 | `DOCUMENT_DENSE_TEXT_TOKENS` | `256` | MiniLM dense-input cap |
 | `DOCUMENT_CANDIDATE_K` | `20` | Hybrid candidates before diversity/reranking |
 | `DOCUMENT_TOP_K` | `5` | Default final result count |
+| `DOCUMENT_ANSWER_CHUNK_CHARS` | `2400` | Per-chunk generation excerpt cap; the total context still obeys `GENERATION_CONTEXT_CHARS` |
+| `DOCUMENT_ANSWER_PASSAGE_CHARS` | `500` | Maximum literal passage size presented for evidence selection |
 | `DOCUMENT_MMR_LAMBDA` | `0.7` | Relevance/diversity balance |
 | `DOCUMENT_MAX_FILE_BYTES` | `26214400` | Per-file parser limit |
 | `DOCUMENT_RERANKER_PROVIDER` | `jina` | Configured reranker implementation |
