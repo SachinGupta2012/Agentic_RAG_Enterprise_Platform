@@ -20,6 +20,7 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 
 from app.core.config import Settings, get_settings
 from app.core.io_budget import BudgetExceeded, read_timeout
+from app.observability import fields, span
 from app.retrieval.pii import RedactionCounts, redact_pii
 from app.retrieval.schemas import (
     RetrievalFilters,
@@ -417,9 +418,11 @@ class QdrantTicketStore:
             raise RetrievalUnavailable("Retrieval service is unavailable.") from exc
         return payloads
 
+    @span("retrieval.ticket")
     def search(self, request: RetrievalSearchRequest) -> RetrievalSearchResponse:
         """Run dense, sparse, or hybrid retrieval depending on the request mode."""
 
+        fields(mode=request.mode)
         query, query_counts = redact_pii(request.query)
         query_filter = build_filter(request.filters)
         started = time.perf_counter()
@@ -448,6 +451,7 @@ class QdrantTicketStore:
 
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
         hits = [self._to_hit(point, score_type) for point in points]
+        fields(hits=len(hits))
         warnings: list[str] = []
         if query_counts.total:
             warnings.append("Query contained PII patterns; they were redacted before embedding.")

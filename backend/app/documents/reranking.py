@@ -16,6 +16,7 @@ import httpx
 from app.core.config import DocumentSettings
 from app.documents.cache import RerankCache, RerankValues
 from app.documents.models import DocumentCandidate
+from app.observability import fields
 
 
 class RerankerError(RuntimeError):
@@ -173,6 +174,7 @@ class JinaReranker:
         requested = min(top_n, len(candidates))
         cache_key = self._cache_key(query, candidates, requested)
         cached = self._cache_get(cache_key, candidates)
+        fields(cache_hit=cached is not None)
         if cached is not None:
             return cached
         try:

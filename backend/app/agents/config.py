@@ -5,9 +5,13 @@ from functools import lru_cache
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.config import PROJECT_ENV_FILE
+
 
 class OrchestrationSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="ORCHESTRATION_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ENV_FILE, env_prefix="ORCHESTRATION_", extra="ignore"
+    )
     enabled: bool = False
     investigation_enabled: bool = True
     knowledge_enabled: bool = True

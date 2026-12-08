@@ -12,6 +12,7 @@ from app.db.base import Base
 
 class Conversation(Base):
     __tablename__ = "conversations"
+    title: Mapped[str | None] = mapped_column(String(100))
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
@@ -36,6 +37,7 @@ class Message(Base):
 
 class WorkflowRun(Base):
     __tablename__ = "workflow_runs"
+    stream: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         UniqueConstraint("conversation_id", "idempotency_key"),
         CheckConstraint("status IN ('running', 'completed', 'failed', 'interrupted')"),

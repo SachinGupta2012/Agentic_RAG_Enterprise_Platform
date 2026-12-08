@@ -172,6 +172,11 @@ These values are server-owned. Request payloads cannot override them.
 
 Judge settings are offline-only and do not affect runtime generation.
 
+## Local tracing
+
+`OBSERVABILITY_ENABLED` defaults to `false`. Enable it with the `observability`
+extra to export backend spans to the local terminal. See [Tracing and observability](04_TRACING_AND_OBSERVABILITY.md).
+
 ## Reserved variables
 
 The following variables are present for future phases but are not active runtime features:

@@ -7,7 +7,8 @@ is suitable for bounded development and evaluation in single-user scope. Phase 5
 acceptance; Phase 6 persistence is implemented, migrated and live-validated on Neon, with local
 activation complete. See [Durable Persistence](13_DURABLE_PERSISTENCE.md) for operating details.
 See [the phase plan](12_QUALITY_AND_PERSISTENCE_PLAN.md) for the latest recorded validation,
-limitations, database design and acceptance criteria. A frontend remains outside these phases.
+limitations, database design and acceptance criteria. [Frontend application](14_FRONTEND_APPLICATION.md)
+describes the Phase 7 single-user workspace and replayable conversation streams.
 
 ## Purpose
 

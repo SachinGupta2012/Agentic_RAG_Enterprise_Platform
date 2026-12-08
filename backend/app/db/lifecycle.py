@@ -8,8 +8,10 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 
 from app.agents.config import get_orchestration_settings
+from app.api.v1.streams import shutdown_workers
 from app.core.config import get_settings
 from app.db.session import create_database
+from app.observability import span
 from app.services.conversations import ConversationService
 
 logger = logging.getLogger(__name__)
@@ -30,15 +32,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if not settings.persistence_enabled:
         yield
         return
-    if settings.persistence_lease_seconds <= get_orchestration_settings().timeout_seconds + 30:
-        raise ValueError("Persistence lease must exceed workflow timeout by more than 30 seconds")
-    engine, sessions = create_database(settings)
+    with span("persistence.configure"):
+        if settings.persistence_lease_seconds <= get_orchestration_settings().timeout_seconds + 30:
+            raise ValueError(
+                "Persistence lease must exceed workflow timeout by more than 30 seconds"
+            )
+        engine, sessions = create_database(settings)
     task = None
     try:
         history = ConversationService(sessions, settings)
         # Fail startup safely if migration/connectivity is missing; no automatic schema changes.
         try:
-            await history.maintenance()
+            with span("persistence.startup"):
+                await history.maintenance()
         except Exception:
             raise RuntimeError(
                 "Persistence initialization failed; check database and migrations"
@@ -51,5 +57,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+        await shutdown_workers()
         app.state.conversations = None
         await engine.dispose()

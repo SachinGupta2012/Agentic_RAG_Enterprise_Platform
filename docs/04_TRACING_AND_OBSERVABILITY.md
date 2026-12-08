@@ -2,8 +2,44 @@
 
 ## Status
 
-Local structured observability is implemented. External Langfuse export and distributed tracing are
-not implemented or enabled.
+The API supports opt-in local OpenTelemetry traces alongside its structured workflow logs.
+The terminal exporter requires no cloud credentials or collector.
+
+## Trace a local chat on Windows
+
+From the repository root, stop the current backend and run:
+
+```powershell
+$env:OBSERVABILITY_ENABLED = "true"
+uv run --extra observability python scripts/serve.py
+```
+
+Alternatively, set `OBSERVABILITY_ENABLED=true` in the root `.env` and restart the
+backend with the same launcher. Export is asynchronous, so allow a few seconds
+after the request completes. Each exported span occupies one JSON line.
+
+1. Submit a question in chat and copy **Trace** from the answer or saved history.
+2. Search the terminal for that UUID under `stream_trace_id`. Its original
+   `http.request` span has `replay=false`. Copy its OpenTelemetry `context.trace_id`
+   to find the related workflow, retrieval, provider, QA and persistence spans.
+3. Reconnect to a saved run. Delivery uses a separate HTTP trace with the same
+   public UUID and `replay=true`. A fresh generation has its own run ID.
+
+Stream timing events measure elapsed time from the start of each HTTP request to
+the first SSE event sent, the first committed answer text sent, and completion.
+Browser timings remain available in DevTools under `support.stream.*`. A client
+disconnect, a cancellation request, and a worker-confirmed cancellation are
+distinct events. Delivery without answer text has no first-answer measurement.
+
+For a 503 on conversation creation, check `http.request` for
+`reason=persistence_disabled` or `reason=storage_unavailable`. Startup failures
+appear on `persistence.configure` or `persistence.startup`. Provider attempts
+record the HTTP status and attempt number. Request attributes use route
+templates. The exporter omits request bodies, headers, URL parameters, raw
+exception details, prompts, answers, and citation text.
+
+Set the flag to `false` and restart to disable local tracing. The terminal has
+no trace retention guarantee. A bounded queue may drop spans under load.
 
 ## Objectives
 

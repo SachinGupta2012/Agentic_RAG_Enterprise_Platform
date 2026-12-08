@@ -16,6 +16,7 @@ import httpx
 
 from app.core.io_budget import active_budget
 from app.generation.config import GenerationSettings, Provider
+from app.observability import error, fields, span
 
 
 class ProviderError(Exception):
@@ -211,7 +212,12 @@ class HTTPChatClient:
                 if run_budget is not None:
                     timeout = min(timeout, run_budget.reserve("llm", tokens))
                 try:
-                    response = client.post(url, headers=headers, json=payload, timeout=timeout)
+                    with span("generation.http_attempt"):
+                        fields(provider=self.provider, attempt=attempt + 1)
+                        response = client.post(url, headers=headers, json=payload, timeout=timeout)
+                        fields(status=response.status_code)
+                        if response.status_code >= 400:
+                            error()
                 except httpx.TransportError as exc:
                     # A timeout can occur after billing/completion; never blindly resend.
                     raise ProviderError(
@@ -291,6 +297,7 @@ class HTTPChatClient:
                         and value >= 0
                     }
                     if "total_tokens" in counts:
+                        fields(total_tokens=counts["total_tokens"])
                         self.budget.reconcile(reservation, counts["total_tokens"])
                     return Completion(text, counts, reported_model)
                 except (ValueError, KeyError, IndexError, TypeError) as exc:

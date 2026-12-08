@@ -5,6 +5,7 @@ import io
 import os
 import sys
 from datetime import timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -15,9 +16,11 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, func, select, text, update
 
 from alembic import command
+from app.agents.config import OrchestrationSettings
 from app.agents.state import OrchestrationResult
-from app.core.config import Settings, get_settings
+from app.core.config import DocumentSettings, Settings, get_settings
 from app.db.session import create_database, database_url
+from app.generation.config import GenerationSettings
 from app.main import create_app
 from app.models.persistence import Citation, Conversation, Feedback, Message, WorkflowRun
 from app.schemas.conversations import FeedbackRequest, SubmitMessage
@@ -76,6 +79,15 @@ def test_feedback_bounds_and_secret_settings() -> None:
     assert (
         database_url("postgresql://user:private@example.neon.tech/db").query["sslmode"] == "require"
     )
+
+
+def test_runtime_env_path_is_independent_of_launch_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_env = Path(__file__).resolve().parents[2] / ".env"
+    monkeypatch.chdir(tmp_path)
+    for model in (Settings, OrchestrationSettings, GenerationSettings, DocumentSettings):
+        assert model.model_config["env_file"] == repo_env
 
 
 def test_legacy_health_and_disabled_history(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -197,6 +209,102 @@ async def history(monkeypatch: pytest.MonkeyPatch):
                 connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         direct.dispose()
         get_settings.cache_clear()
+
+
+@pytest.mark.integration
+async def test_sse_real_workflow_replay_on_http(history: ConversationService) -> None:
+    import json
+    from types import SimpleNamespace
+
+    import httpx
+
+    from app.agents.config import get_orchestration_settings
+    from app.agents.dependencies import get_orchestrator
+    from app.agents.graph import Orchestrator
+    from app.documents.dependencies import get_document_retriever
+    from app.generation.dependencies import get_response_service
+    from app.retrieval.dependencies import get_ticket_store
+
+    app = create_app()
+    app.state.conversations = history
+    app.dependency_overrides[get_orchestrator] = lambda: Orchestrator(get_orchestration_settings())
+    app.dependency_overrides[get_response_service] = lambda: SimpleNamespace(
+        settings=SimpleNamespace(provider="groq", model_for=lambda _: "synthetic")
+    )
+    app.dependency_overrides[get_ticket_store] = object
+    app.dependency_overrides[get_document_retriever] = object
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        cid = (await client.post("/api/v1/conversations")).json()["id"]
+        path = f"/api/v1/conversations/{cid}"
+        body = {
+            "idempotency_key": "stream-smoke",
+            "request": {"query": "What is the administrator password?"},
+        }
+        result = await client.post(path + "/messages/stream", json=body)
+        assert result.status_code == 200
+        records = [
+            json.loads(line[6:]) for line in result.text.splitlines() if line.startswith("data: ")
+        ]
+        assert [r["type"] for r in records] == [
+            "run.accepted",
+            "workflow.started",
+            "workflow.completed",
+            "run.completed",
+        ]
+        assert records[1]["data"]["node"] == "triage"
+        assert records[-1]["data"]["outcome"] == "escalated"
+        rid = records[0]["run_id"]
+        replay = await client.get(
+            path + f"/runs/{rid}/events", headers={"Last-Event-ID": records[2]["event_id"]}
+        )
+        assert replay.text.count("data: ") == 1
+        duplicate = await client.post(path + "/messages/stream", json=body)
+        assert duplicate.text == result.text
+        assert len((await client.get(path + "/history")).json()["messages"]) == 2
+        assert (await client.delete(path)).status_code == 204
+
+
+@pytest.mark.integration
+async def test_stream_commit_replay_cancel_and_history(history: ConversationService) -> None:
+    from uuid import UUID
+
+    from app.services.stream_events import frames
+
+    cid = UUID((await history.create())["id"])
+    rid, _, _ = await history.begin(cid, submission(), streaming=True)
+    await history.stream_run(cid, rid, "workflow.started", {"node": "triage"})
+    with pytest.raises(HTTPException) as conflict:
+        await history.begin(cid, submission(), streaming=True)
+    assert conflict.value.detail["run_id"] == str(rid)
+    committed = await history.finish(cid, rid, result(rid), 200)
+    assert (await history.begin(cid, submission(), streaming=True))[1] == committed
+    row = await history.stream_run(cid, rid, "cancellation.requested")
+    assert row.status == "completed"
+    assert (
+        frames(rid, cid, row.stream, row.status, row.result, row.finished_at)[-1]["type"]
+        == "run.completed"
+    )
+    page = await history.history_page(cid, 0, 50)
+    assert page["messages"][-1]["result"] == committed
+    await history.rename(cid, "Synthetic title")
+    assert (await history.list_conversations(0, 50, "Synthetic title"))[0]["id"] == str(cid)
+    second, _, _ = await history.begin(
+        cid, submission("followup", "How do I inspect it?"), streaming=True, context=True
+    )
+    row = await history.stream_run(cid, second, "cancellation.requested")
+    assert row.stream["topic"]
+    with pytest.raises(HTTPException):
+        await history.finish(cid, second, result(second), 200)
+    row = await history.stream_run(cid, second, "workflow.started", {"node": "qa"})
+    assert (
+        frames(second, cid, row.stream, row.status, row.result, row.finished_at)[-1]["type"]
+        == "run.cancelled"
+    )
+    await history.purge(cid)
+    with pytest.raises(HTTPException):
+        await history.stream_run(cid, second)
 
 
 @pytest.mark.integration

@@ -13,6 +13,7 @@ from app.documents.dependencies import get_document_retriever
 from app.documents.retrieval import DocumentRetriever
 from app.generation.dependencies import get_response_service
 from app.generation.service import ResponseService
+from app.observability import fields
 from app.retrieval.dependencies import get_ticket_store
 from app.retrieval.schemas import RetrievalFilters
 from app.retrieval.store import QdrantTicketStore
@@ -25,10 +26,12 @@ router = APIRouter(prefix="/conversations", tags=["conversations"])
 async def service(request: Request) -> AsyncIterator[ConversationService]:
     history = getattr(request.app.state, "conversations", None)
     if history is None:
+        fields(reason="persistence_disabled")
         raise HTTPException(503, "Persistence is disabled.")
     try:
         yield history
     except SQLAlchemyError:
+        fields(reason="storage_unavailable")
         raise HTTPException(
             503, "Durable storage unavailable; result was not confirmed saved."
         ) from None
@@ -44,9 +47,12 @@ async def create(history: History) -> dict:
 
 @router.get("")
 async def list_conversations(
-    history: History, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)
+    history: History,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    q: str = Query("", max_length=200),
 ) -> list[dict]:
-    return await history.list_conversations(offset, limit)
+    return await history.list_conversations(offset, limit, q)
 
 
 @router.delete("/{conversation_id}", status_code=204)

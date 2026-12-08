@@ -7,5 +7,8 @@ import uvicorn
 
 if __name__ == "__main__":
     if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    uvicorn.run("app.main:app", loop="asyncio")
+        server = uvicorn.Server(uvicorn.Config("app.main:app", lifespan="on"))
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+            runner.run(server.serve())
+    else:
+        uvicorn.run("app.main:app", lifespan="on")

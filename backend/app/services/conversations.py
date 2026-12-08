@@ -13,8 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.agents.state import OrchestrationResult
 from app.core.config import Settings
 from app.models.persistence import Citation, Conversation, Feedback, Message, WorkflowRun
+from app.observability import async_span, fields
 from app.retrieval.pii import redact_pii
 from app.schemas.conversations import FeedbackRequest, SubmitMessage
+from app.services.stream_events import is_followup, new_stream, timestamp, topic_for
 
 
 def now() -> datetime:
@@ -47,6 +49,12 @@ def result_snapshot(result: OrchestrationResult) -> tuple[dict, list[dict]]:
                     "quote": evidence.quote,
                     "collection": result.response.collection,
                 }
+                if source.ticket_id.startswith("DOC:"):
+                    locator = source.customer_query.rsplit(" | ", 2)
+                    if len(locator) == 3 and locator[2].startswith("position "):
+                        snapshot.update(
+                            source=locator[0], section=locator[1], position=locator[2][9:]
+                        )
                 if snapshot not in citations:
                     citations.append(snapshot)
         payload["response"]["sources"] = citations
@@ -55,6 +63,106 @@ def result_snapshot(result: OrchestrationResult) -> tuple[dict, list[dict]]:
 
 
 class ConversationService:
+    async def stream_run(
+        self, cid: UUID, rid: UUID, kind: str = "", data: dict | None = None
+    ) -> WorkflowRun:
+        async with self.sessions.begin() as session:
+            await self.bounds(session)
+            await self.conversation(session, cid)
+            run = await session.scalar(
+                select(WorkflowRun)
+                .where(WorkflowRun.id == rid, WorkflowRun.conversation_id == cid)
+                .with_for_update()
+            )
+            if not run or not run.stream:
+                raise HTTPException(404, "Stream unavailable.")
+            meta = dict(run.stream)
+            if kind and run.status == "running":
+                if kind == "cancellation.requested" and not meta.get("cancel_requested"):
+                    meta["cancel_requested"] = True
+                elif kind == "cancellation.requested":
+                    return run
+                elif meta.get("cancel_requested"):
+                    meta["cancelled"] = True
+                    run.status = "interrupted"
+                    run.finished_at = now()
+                    run.stream = meta
+                    return run
+                elif kind == "fail":
+                    run.status = "failed"
+                    run.finished_at = now()
+                    return run
+                meta["events"] = [
+                    *meta["events"],
+                    {"kind": kind, "data": data or {}, "at": timestamp()},
+                ]
+                run.stream = meta
+            return run
+
+    @async_span("persistence.rename")
+    async def rename(self, identity: UUID, title: str) -> None:
+        async with self.sessions.begin() as session:
+            await self.bounds(session)
+            conversation = await self.conversation(session, identity)
+            conversation.title = redact_pii(title)[0][:100]
+
+    async def history_page(self, identity: UUID, offset: int, limit: int) -> dict:
+        async with self.sessions.begin() as session:
+            await self.bounds(session)
+            conversation = await self.conversation(session, identity)
+            rows = list(
+                await session.scalars(
+                    select(Message)
+                    .where(Message.conversation_id == identity)
+                    .order_by(Message.sequence)
+                    .offset(offset)
+                    .limit(limit)
+                )
+            )
+            ids = [m.id for m in rows]
+            runs = list(
+                await session.scalars(
+                    select(WorkflowRun).where(
+                        WorkflowRun.conversation_id == identity,
+                        WorkflowRun.input_message_id.in_(ids)
+                        | WorkflowRun.output_message_id.in_(ids),
+                    )
+                )
+            )
+            votes = {
+                v.message_id: v
+                for v in await session.scalars(select(Feedback).where(Feedback.message_id.in_(ids)))
+            }
+            by_message = {key: r for r in runs for key in (r.input_message_id, r.output_message_id)}
+            messages = []
+            for m in rows:
+                run = by_message.get(m.id)
+                vote = votes.get(m.id)
+                meta = (run.stream or {}) if run else {}
+                messages.append(
+                    {
+                        "id": m.id,
+                        "role": m.role,
+                        "content": m.content,
+                        "sequence": m.sequence,
+                        "run_id": run.id if run else None,
+                        "trace_id": meta.get("trace_id"),
+                        "status": ("cancelled" if meta.get("cancelled") else run.status)
+                        if run
+                        else None,
+                        "result": run.result if run and m.role == "assistant" else None,
+                        "feedback": {"positive": vote.positive, "comment": vote.comment}
+                        if vote
+                        else None,
+                    }
+                )
+            return {
+                "id": identity,
+                "title": conversation.title,
+                "expires_at": conversation.expires_at,
+                "messages": messages,
+            }
+
     def __init__(self, sessions: async_sessionmaker, settings: Settings) -> None:
         self.sessions = sessions
         self.settings = settings
@@ -76,6 +184,7 @@ class ConversationService:
             raise HTTPException(404, "Conversation not found.")
         return row
 
+    @async_span("persistence.create")
     async def create(self) -> dict:
         async with self.sessions.begin() as session:
             await self.bounds(session)
@@ -89,27 +198,40 @@ class ConversationService:
             result = {"id": str(row.id), "created_at": created, "expires_at": row.expires_at}
         return result
 
-    async def list_conversations(self, offset: int, limit: int) -> list[dict]:
+    async def list_conversations(self, offset: int, limit: int, q: str = "") -> list[dict]:
         async with self.sessions.begin() as session:
             await self.bounds(session)
+            query = select(Conversation).where(Conversation.expires_at > now())
+            if q:
+                query = query.where(
+                    Conversation.title.icontains(q, autoescape=True)
+                    | Conversation.id.in_(
+                        select(Message.conversation_id).where(
+                            Message.content.icontains(q, autoescape=True)
+                        )
+                    )
+                )
             rows = await session.scalars(
-                select(Conversation)
-                .where(Conversation.expires_at > now())
-                .order_by(Conversation.created_at, Conversation.id)
-                .offset(offset)
-                .limit(limit)
+                query.order_by(Conversation.created_at, Conversation.id).offset(offset).limit(limit)
             )
             return [
-                {"id": str(row.id), "created_at": row.created_at, "expires_at": row.expires_at}
+                {
+                    "id": str(row.id),
+                    "title": row.title,
+                    "created_at": row.created_at,
+                    "expires_at": row.expires_at,
+                }
                 for row in rows
             ]
 
+    @async_span("persistence.purge")
     async def purge(self, identity: UUID) -> None:
         async with self.sessions.begin() as session:
             await self.bounds(session)
             # Cascade removes messages, runs, citations and feedback, including active runs.
             await session.execute(delete(Conversation).where(Conversation.id == identity))
 
+    @async_span("persistence.maintenance")
     async def maintenance(self) -> None:
         async with self.sessions.begin() as session:
             await self.bounds(session)
@@ -121,8 +243,15 @@ class ConversationService:
                 .values(status="interrupted", finished_at=timestamp)
             )
 
+    @async_span("persistence.begin")
     async def begin(
-        self, identity: UUID, submission: SubmitMessage
+        self,
+        identity: UUID,
+        submission: SubmitMessage,
+        *,
+        streaming: bool = False,
+        context: bool = False,
+        regenerate: UUID | None = None,
     ) -> tuple[UUID, dict | None, int]:
         fingerprint = hashlib.sha256(submission.request.model_dump_json().encode()).hexdigest()
         async with self.sessions.begin() as session:
@@ -135,12 +264,65 @@ class ConversationService:
                 )
             )
             if prior:
+                if streaming and (
+                    not prior.stream
+                    or prior.stream.get("context") != context
+                    or prior.stream.get("regenerate") != (str(regenerate) if regenerate else None)
+                ):
+                    raise HTTPException(409, "Key belongs to a different submission.")
                 if prior.request_hash != fingerprint:
                     raise HTTPException(409, "Idempotency key was used for a different request.")
                 if prior.status == "completed":
                     return prior.id, prior.result, prior.http_status or 200
                 raise HTTPException(409, {"run_id": str(prior.id), "status": prior.status})
             timestamp = now()
+            metadata = None
+            if streaming:
+                metadata = new_stream()
+                metadata.update(
+                    context=context, regenerate=str(regenerate) if regenerate else None, topic=""
+                )
+                if regenerate:
+                    original = await session.scalar(
+                        select(WorkflowRun).where(
+                            WorkflowRun.id == regenerate, WorkflowRun.conversation_id == identity
+                        )
+                    )
+                    original_input = (
+                        await session.get(Message, original.input_message_id) if original else None
+                    )
+                    if (
+                        not original
+                        or original.status == "running"
+                        or not original_input
+                        or submission.request.query != original_input.content
+                    ):
+                        raise HTTPException(409, "Original request is unavailable or differs.")
+                    metadata["topic"] = (original.stream or {}).get("topic", "")
+                    metadata["context_message_id"] = (original.stream or {}).get(
+                        "context_message_id"
+                    )
+                elif context:
+                    previous = await session.scalar(
+                        select(Message)
+                        .where(Message.conversation_id == identity, Message.role == "user")
+                        .order_by(Message.sequence.desc())
+                        .limit(1)
+                    )
+                    if previous:
+                        metadata["topic"] = topic_for(
+                            submission.request.query,
+                            previous.content,
+                            self.settings.stream_context_chars,
+                        )
+                        if metadata["topic"]:
+                            metadata["context_message_id"] = str(previous.id)
+                metadata["clarify"] = (
+                    context and is_followup(submission.request.query) and not metadata["topic"]
+                )
+                metadata["effective_query_hash"] = hashlib.sha256(
+                    (submission.request.query + " " + metadata["topic"]).strip().encode()
+                ).hexdigest()
             message = Message(
                 conversation_id=identity,
                 sequence=conversation.next_sequence,
@@ -149,9 +331,12 @@ class ConversationService:
                 created_at=timestamp,
             )
             conversation.next_sequence += 1
+            if not conversation.title:
+                conversation.title = message.content[:100]
             session.add(message)
             await session.flush()
             run = WorkflowRun(
+                stream=metadata,
                 conversation_id=identity,
                 input_message_id=message.id,
                 idempotency_key=submission.idempotency_key,
@@ -164,11 +349,14 @@ class ConversationService:
             session.add(run)
             await session.flush()
             run_id = run.id
+            fields(run_id=str(run_id), stream_trace_id=(metadata or {}).get("trace_id"))
         return run_id, None, 200
 
+    @async_span("persistence.finish")
     async def finish(
         self, identity: UUID, run_id: UUID, result: OrchestrationResult, status: int
     ) -> dict:
+        fields(run_id=str(run_id))
         payload, citations = result_snapshot(result)
         async with self.sessions.begin() as session:
             await self.bounds(session)
@@ -185,6 +373,18 @@ class ConversationService:
                 raise HTTPException(409, "Run interrupted or purged; result was not saved.")
             if result.run_id != str(run_id):
                 raise ValueError("Workflow correlation mismatch")
+            if run.stream and run.stream.get("cancel_requested"):
+                raise HTTPException(409, "Cancellation pending.")
+            if (
+                run.stream
+                and result.outcome == "answered"
+                and (
+                    not result.response
+                    or not result.qa_checks
+                    or not all(result.qa_checks.values())
+                )
+            ):
+                raise ValueError("Unverified streaming result")
             message = Message(
                 conversation_id=identity,
                 sequence=conversation.next_sequence,
@@ -216,6 +416,7 @@ class ConversationService:
             run.result = payload
         return payload
 
+    @async_span("persistence.fail")
     async def fail(self, run_id: UUID) -> None:
         async with self.sessions.begin() as session:
             await self.bounds(session)
@@ -268,6 +469,7 @@ class ConversationService:
                 "result": row.result,
             }
 
+    @async_span("persistence.feedback")
     async def feedback(self, identity: UUID, message_id: UUID, feedback: FeedbackRequest) -> None:
         async with self.sessions.begin() as session:
             await self.bounds(session)

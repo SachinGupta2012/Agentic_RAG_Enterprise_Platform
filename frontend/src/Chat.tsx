@@ -1,0 +1,544 @@
+import { Fragment, useState, useRef, useEffect, useLayoutEffect } from "react";
+import { useParams, useNavigate } from "react-router-dom";
+import { useQueryClient, useInfiniteQuery } from "@tanstack/react-query";
+import { Activity, Layers3, ArrowUp, LoaderCircle, Square } from "lucide-react";
+import { Answer, CopyButton } from "./Answer";
+import {
+  base,
+  request,
+  reason,
+  readFrames,
+  type Evidence,
+  type History,
+  type Message,
+} from "./api";
+import { Modal, date, errorText } from "./shared";
+import { Button } from "./components/ui/button";
+export function ChatRoute({ open }: { open: (s: Evidence[]) => void }) {
+  const { id } = useParams();
+  return <Chat key={id} id={id!} open={open} />;
+}
+type Pending = {
+  key: string;
+  query: string;
+  context: boolean;
+  regenerate?: string;
+};
+const historyPageSize = 50;
+function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
+  const cache = useQueryClient(),
+    navigate = useNavigate(),
+    path = "/conversations/" + id;
+  const hist = useInfiniteQuery({
+    queryKey: ["history", id],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      request<History>(path + "/history?offset=" + pageParam),
+    getNextPageParam: (p, ps) =>
+      p.messages.length === historyPageSize
+        ? ps.length * historyPageSize
+        : undefined,
+  });
+  const metadata = hist.data?.pages[0],
+    messages = hist.data?.pages.flatMap((p) => p.messages) ?? [];
+  const [q, setQ] = useState(""),
+    [context, setContext] = useState(true),
+    [busy, setBusy] = useState(false),
+    [err, setErr] = useState("");
+  const [live, setLive] = useState(""),
+    [progress, setProgress] = useState(""),
+    [rid, setRid] = useState(""),
+    [ev, setEv] = useState<Evidence[]>([]);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const timingsKey = ["history", id, "delivery-timings"];
+  const timings = cache.getQueryData<Record<string, string>>(timingsKey) || {};
+  const thread = useRef<HTMLDivElement>(null),
+    follow = useRef(true),
+    cursor = useRef(0),
+    controller = useRef<AbortController | null>(null),
+    generation = useRef(0);
+  useEffect(
+    () => () => {
+      generation.current++;
+      controller.current?.abort();
+    },
+    [],
+  );
+  useLayoutEffect(() => {
+    if (thread.current && follow.current)
+      thread.current.scrollTop = thread.current.scrollHeight;
+  }, [pending, busy, live, progress, messages.length, err]);
+  useEffect(() => {
+    if (!metadata) return;
+    let handle: ReturnType<typeof setTimeout>;
+    const expire = () => {
+      const remaining = Date.parse(metadata.expires_at) - Date.now();
+      if (remaining > 0) {
+        handle = setTimeout(expire, Math.min(remaining, 2_147_000_000));
+      } else {
+        cache.removeQueries({ queryKey: ["history", id] });
+        void cache.invalidateQueries({ queryKey: ["conversations"] });
+        navigate("/chat", { replace: true });
+      }
+    };
+    expire();
+    return () => clearTimeout(handle);
+  }, [metadata?.expires_at, id, cache, navigate]);
+  async function deliver(p: Pending | null, known = "", resume = false) {
+    if (controller.current) return;
+    follow.current = true;
+    if (known)
+      performance.mark("support.stream.reconnect", {
+        detail: { run_id: known },
+      });
+    const attempt = ++generation.current;
+    let observedRun = known;
+    const ac = new AbortController();
+    controller.current = ac;
+    setBusy(true);
+    setStopping(false);
+    setErr("");
+    setProgress("Connecting…");
+    if (!resume) {
+      cursor.current = 0;
+      setLive("");
+      setEv([]);
+      setRid(known);
+      setPending(p);
+    }
+    const start = performance.now();
+    let first: number | undefined,
+      firstText: number | undefined,
+      completed = false;
+    try {
+      const r = await fetch(
+        base +
+          path +
+          (known ? "/runs/" + known + "/events" : "/messages/stream"),
+        {
+          method: known ? "GET" : "POST",
+          signal: ac.signal,
+          headers: {
+            "Content-Type": "application/json",
+            ...(known && cursor.current
+              ? { "Last-Event-ID": known + ":" + cursor.current }
+              : {}),
+          },
+          body: known
+            ? undefined
+            : JSON.stringify({
+                idempotency_key: p!.key,
+                request: { query: p!.query },
+                use_context: p!.context,
+                regenerate: p!.regenerate,
+              }),
+        },
+      );
+      if (!r.ok || !r.body) throw Error(await reason(r));
+      const run = r.headers.get("X-Run-ID") || known;
+      observedRun = run;
+      setRid(run);
+      for await (const f of readFrames(r.body, cursor.current)) {
+        if (f.conversation_id !== id || f.run_id !== run)
+          throw Error("Invalid stream correlation.");
+        cursor.current = f.sequence;
+        if (first === undefined) {
+          first = performance.now() - start;
+          performance.mark("support.stream.first-event", {
+            detail: { run_id: run, trace_id: f.trace_id, elapsed_ms: first },
+          });
+        }
+        if (f.type === "run.cancelled")
+          performance.mark("support.stream.cancelled", {
+            detail: { run_id: run, trace_id: f.trace_id },
+          });
+        if (f.type === "answer.ready") setEv(f.data.sources || []);
+        if (f.type === "answer.delta") {
+          if (firstText === undefined) {
+            firstText = performance.now() - start;
+            performance.mark("support.stream.first-answer", {
+              detail: {
+                run_id: run,
+                trace_id: f.trace_id,
+                elapsed_ms: firstText,
+              },
+            });
+          }
+          setLive((t) => t + (f.data.text || ""));
+        }
+        setProgress(
+          f.data.node
+            ? f.data.node +
+                " · " +
+                (f.type.endsWith("started") ? "running" : "finished")
+            : f.type.replaceAll(".", " "),
+        );
+        if (
+          [
+            "run.failed",
+            "run.cancelled",
+            "run.interrupted",
+            "run.completed",
+          ].includes(f.type)
+        ) {
+          completed = true;
+          break;
+        }
+      }
+      if (!completed)
+        throw Error("Delivery interrupted. Reconnect to recover this run.");
+      const elapsed = performance.now() - start;
+      performance.mark("support.stream.delivery-ended", {
+        detail: { run_id: run, elapsed_ms: elapsed },
+      });
+      cache.setQueryData<Record<string, string>>(timingsKey, (previous) => ({
+        ...previous,
+        [run]: [
+          first !== undefined && "First event " + Math.round(first) + " ms",
+          firstText !== undefined &&
+            "First answer " + Math.round(firstText) + " ms",
+          "Delivery " + Math.round(elapsed) + " ms",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      }));
+      // A later turn can be beyond the last loaded page of persisted history.
+      let history = await hist.refetch({ throwOnError: true });
+      while (
+        !ac.signal.aborted &&
+        history.data?.pages.at(-1)?.messages.length === historyPageSize &&
+        !history.data.pages.some((page) =>
+          page.messages.some(
+            (m) =>
+              m.run_id === run &&
+              m.status !== "running" &&
+              (m.role === "assistant" || m.status !== "completed"),
+          ),
+        )
+      )
+        history = await hist.fetchNextPage({ throwOnError: true });
+      void cache.invalidateQueries({ queryKey: ["conversations"] });
+      setLive("");
+      setRid("");
+      setPending(null);
+      setErr("");
+    } catch (x) {
+      if (!ac.signal.aborted) {
+        if (completed) {
+          cursor.current = 0;
+          setLive("");
+        }
+        performance.mark("support.stream.interrupted", {
+          detail: { run_id: observedRun || null },
+        });
+        setErr(errorText(x));
+      }
+    } finally {
+      if (generation.current === attempt) {
+        controller.current = null;
+        setBusy(false);
+      }
+    }
+  }
+  function send(query: string, regenerate?: string) {
+    if (controller.current || query.trim().length < 3) return;
+    if (!regenerate) setQ("");
+    if (!regenerate && pending?.query === query && !pending.regenerate) {
+      void deliver(pending, rid, true);
+      return;
+    }
+    const p = { key: crypto.randomUUID(), query, context, regenerate };
+    void deliver(p);
+  }
+  async function cancel() {
+    setStopping(true);
+    try {
+      await request(path + "/runs/" + rid + "/cancel", "POST");
+    } catch (x) {
+      setStopping(false);
+      setErr(errorText(x));
+    }
+  }
+  const savedUser = messages.some((m) => m.role === "user" && m.run_id === rid);
+  const savedAnswer = messages.some(
+    (m) => m.role === "assistant" && m.run_id === rid,
+  );
+  const activeAssistant = (busy || err) && !savedAnswer && (
+    <article
+      className="message assistant active-turn"
+      aria-label="Assistant response"
+    >
+      <div className="kicker">Support Desk</div>
+      {live && <Answer text={live} sources={ev} open={open} />}
+      {busy && (
+        <div className="run-status">
+          <span role="status">
+            <LoaderCircle aria-hidden="true" />
+            {progress}
+          </span>
+          {rid && (
+            <button className="stop-run" disabled={stopping} onClick={cancel}>
+              <Square aria-hidden="true" />
+              {stopping ? "Stopping…" : "Stop generating"}
+            </button>
+          )}
+        </div>
+      )}
+      {err && (
+        <div className="delivery-error">
+          <p role="alert">{err}</p>
+          {!busy && (rid || pending) && (
+            <Button
+              variant="outline"
+              onClick={() => deliver(pending, rid, true)}
+            >
+              Retry delivery
+            </Button>
+          )}
+        </div>
+      )}
+    </article>
+  );
+  return (
+    <section className="chat">
+      <header className="chathead">
+        <div>
+          <small>Conversation</small>
+          <h2>{metadata?.title || "New conversation"}</h2>
+        </div>
+      </header>
+      <div
+        className="thread"
+        ref={thread}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          follow.current =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        }}
+      >
+        {hist.error && <p role="alert">{errorText(hist.error)}</p>}
+        {hist.isPending && <p>Loading conversation…</p>}
+        {metadata && !messages.length && !busy && !pending && (
+          <div className="welcome compact">
+            <span className="heroicon">
+              <Layers3 />
+            </span>
+            <h1>How can I help?</h1>
+            <p>Ask a support question to search your knowledge sources.</p>
+          </div>
+        )}
+        {messages.map((m) => (
+          <Fragment key={m.id}>
+            <article className={"message " + m.role}>
+              <div className="kicker">
+                {m.role === "user" ? "You" : "Support Desk"}
+              </div>
+              {m.role === "user" ? (
+                <>
+                  <p>{m.content}</p>
+                  {m.status === "running" &&
+                    !busy &&
+                    m.trace_id &&
+                    !(err && rid === m.run_id) && (
+                      <button onClick={() => deliver(null, m.run_id)}>
+                        Reconnect to run
+                      </button>
+                    )}
+                  {["interrupted", "failed", "cancelled"].includes(
+                    m.status,
+                  ) && (
+                    <>
+                      <small>{m.status}</small>
+                      <Button
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => send(m.content, m.run_id)}
+                      >
+                        Regenerate
+                      </Button>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Answer
+                    text={m.content}
+                    sources={m.result?.result.response?.sources || []}
+                    open={open}
+                  />
+                  <footer className="answer-footer">
+                    <div className="actions">
+                      <CopyButton text={m.content} label="Copy answer" />
+                      <Feedback m={m} path={path} />
+                      {messages.some(
+                        (u) => u.role === "user" && u.run_id === m.run_id,
+                      ) && (
+                        <Button
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() =>
+                            send(
+                              messages.find(
+                                (u) =>
+                                  u.role === "user" && u.run_id === m.run_id,
+                              )!.content,
+                              m.run_id,
+                            )
+                          }
+                        >
+                          Regenerate
+                        </Button>
+                      )}
+                    </div>
+                    {m.result && (
+                      <details>
+                        <summary>
+                          <Activity />
+                          Workflow · {m.result.result.outcome} ·{" "}
+                          {Math.round(m.result.result.total_latency_ms)} ms
+                        </summary>
+                        <small>
+                          Run {m.run_id}
+                          <br />
+                          Trace {m.trace_id || "Unavailable"}
+                          <br />
+                          {m.result.result.reason}
+                        </small>
+                        {m.result.result.events.map((e, i) => (
+                          <p key={i}>
+                            {e.node} · {e.duration_ms} ms
+                          </p>
+                        ))}
+                        {Object.entries(m.result.result.counters || {}).map(
+                          ([name, count]) => (
+                            <small key={name}>
+                              {name.replaceAll("_", " ")} · {count}{" "}
+                            </small>
+                          ),
+                        )}
+                      </details>
+                    )}
+                    {timings[m.run_id] && (
+                      <small className="delivery-timing">
+                        {timings[m.run_id]}
+                      </small>
+                    )}
+                  </footer>
+                </>
+              )}
+            </article>
+            {m.role === "user" && m.run_id === rid && activeAssistant}
+          </Fragment>
+        ))}
+        {hist.hasNextPage && (
+          <button onClick={() => hist.fetchNextPage()}>
+            Load more messages
+          </button>
+        )}
+        {pending && !savedUser && (
+          <article className="message user">
+            <div className="kicker">You</div>
+            <p>{pending.query}</p>
+          </article>
+        )}
+        {!savedUser && activeAssistant}
+      </div>
+      <div className="compose">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            send(q);
+          }}
+        >
+          <textarea
+            aria-label="Message"
+            placeholder="Ask a support question…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key !== "Enter" ||
+                e.shiftKey ||
+                e.nativeEvent.isComposing ||
+                e.nativeEvent.keyCode === 229
+              )
+                return;
+              e.preventDefault();
+              if (!busy && !e.repeat && q.trim().length >= 3)
+                e.currentTarget.form?.requestSubmit();
+            }}
+            minLength={3}
+            maxLength={2000}
+            required
+          />
+          <footer>
+            <label>
+              <input
+                type="checkbox"
+                checked={context}
+                onChange={(e) => setContext(e.target.checked)}
+              />{" "}
+              Use conversation context
+            </label>
+            <Button disabled={busy || q.trim().length < 3}>
+              Send <ArrowUp />
+            </Button>
+          </footer>
+        </form>
+        {metadata && <small>History expires {date(metadata.expires_at)}</small>}
+      </div>
+    </section>
+  );
+}
+function Feedback({ m, path }: { m: Message; path: string }) {
+  const [show, set] = useState(false),
+    [positive, vote] = useState(m.feedback?.positive ?? true),
+    [comment, edit] = useState(m.feedback?.comment || ""),
+    [status, setStatus] = useState("");
+  return (
+    <>
+      <Button variant="ghost" onClick={() => set(true)}>
+        {m.feedback || status === "Saved" ? "Edit feedback" : "Feedback"}
+      </Button>
+      {show && (
+        <Modal title="Answer feedback" close={() => set(false)}>
+          <label>
+            Rating
+            <select
+              value={positive ? "positive" : "negative"}
+              onChange={(e) => vote(e.target.value === "positive")}
+            >
+              <option value="positive">Positive</option>
+              <option value="negative">Negative</option>
+            </select>
+          </label>
+          <textarea
+            aria-label="Correction reason"
+            placeholder="Optional correction reason"
+            maxLength={1000}
+            value={comment}
+            onChange={(e) => edit(e.target.value)}
+          />
+          <Button
+            onClick={async () => {
+              try {
+                await request(path + "/messages/" + m.id + "/feedback", "PUT", {
+                  positive,
+                  comment,
+                });
+                setStatus("Saved");
+                set(false);
+              } catch (x) {
+                setStatus(errorText(x));
+              }
+            }}
+          >
+            Save feedback
+          </Button>
+          <p role="status">{status}</p>
+        </Modal>
+      )}
+    </>
+  );
+}

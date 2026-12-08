@@ -6,6 +6,8 @@ from typing import Literal
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.config import PROJECT_ENV_FILE
+
 Provider = Literal["groq", "gemini", "cloudflare"]
 
 
@@ -15,7 +17,7 @@ def _default_providers() -> list[Provider]:
 
 class GenerationSettings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_ENV_FILE,
         env_prefix="GENERATION_",
         extra="ignore",
         case_sensitive=False,

@@ -826,6 +826,9 @@ notebook = [
     { name = "ipykernel" },
     { name = "jupyterlab" },
 ]
+observability = [
+    { name = "opentelemetry-sdk" },
+]
 orchestration = [
     { name = "langgraph" },
 ]
@@ -855,6 +858,7 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11.0" },
     { name = "nbformat", marker = "extra == 'dev'", specifier = ">=5.10.0" },
     { name = "numpy", marker = "extra == 'data'", specifier = ">=1.26.0" },
+    { name = "opentelemetry-sdk", marker = "extra == 'observability'", specifier = ">=1.39,<2" },
     { name = "pandas", marker = "extra == 'data'", specifier = ">=2.2.0" },
     { name = "pandas", marker = "extra == 'retrieval'", specifier = ">=2.2.0" },
     { name = "pdfplumber", marker = "extra == 'documents'", specifier = ">=0.11.0" },
@@ -888,7 +892,7 @@ requires-dist = [
     { name = "tqdm", marker = "extra == 'data'", specifier = ">=4.66.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0" },
 ]
-provides-extras = ["orchestration", "data", "retrieval", "documents", "ai", "notebook", "dev"]
+provides-extras = ["observability", "orchestration", "data", "retrieval", "documents", "ai", "notebook", "dev"]
 
 [[package]]
 name = "executing"

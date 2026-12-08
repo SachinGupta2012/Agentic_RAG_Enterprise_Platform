@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import conversations, documents, orchestration, responses, retrieval
+from app.api.v1 import conversations, documents, orchestration, responses, retrieval, streams
 
 api_router = APIRouter()
 
@@ -19,3 +19,4 @@ api_router.include_router(responses.router)
 api_router.include_router(orchestration.router)
 api_router.include_router(documents.router)
 api_router.include_router(conversations.router)
+api_router.include_router(streams.router)

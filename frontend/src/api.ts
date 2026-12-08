@@ -1,0 +1,141 @@
+export const base = "/api/v1";
+export async function request<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<T> {
+  const r = await fetch(base + path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(await reason(r));
+  return r.status === 204 ? (undefined as T) : r.json();
+}
+export async function reason(r: Response) {
+  const value = await r.json().catch(() => ({}));
+  const delay = r.headers.get("Retry-After");
+  return (
+    (typeof value.detail === "string"
+      ? value.detail
+      : "Request failed (" + r.status + ").") +
+    (delay ? " Retry after " + delay + " seconds." : "")
+  );
+}
+export type Evidence = {
+  source_id?: string;
+  source_record_id?: string;
+  quote?: string;
+  citation?: number;
+  snippet?: string;
+  title?: string;
+  source?: string;
+  section?: string;
+  collection?: string;
+  position?: number;
+};
+export type Result = {
+  outcome: string;
+  reason: string;
+  run_id: string;
+  total_latency_ms: number;
+  events: { node: string; duration_ms: number }[];
+  counters?: Record<string, number>;
+  response: null | { answer: string; sources: Evidence[] };
+};
+export type Message = {
+  id: string;
+  role: string;
+  sequence: number;
+  content: string;
+  run_id: string;
+  trace_id: string | null;
+  status: string;
+  result: null | { message_id: string; result: Result };
+  feedback: null | { positive: boolean; comment: string };
+};
+export type History = {
+  id: string;
+  title: string;
+  expires_at: string;
+  messages: Message[];
+};
+export type Conversation = {
+  id: string;
+  title?: string;
+  expires_at: string;
+  created_at: string;
+};
+const eventTypes = [
+  "run.accepted",
+  "workflow.started",
+  "workflow.completed",
+  "cancellation.requested",
+  "answer.ready",
+  "answer.delta",
+  "run.completed",
+  "run.failed",
+  "run.cancelled",
+  "run.interrupted",
+] as const;
+export type Frame = {
+  version: 1;
+  sequence: number;
+  event_id: string;
+  type: (typeof eventTypes)[number];
+  run_id: string;
+  trace_id: string;
+  conversation_id: string;
+  data: {
+    text?: string;
+    node?: string;
+    sources?: Evidence[];
+    reason?: string;
+    outcome?: string;
+    total_latency_ms?: number;
+  };
+};
+export async function* readFrames(
+  stream: ReadableStream<Uint8Array>,
+  after = 0,
+): AsyncGenerator<Frame> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let seq = after;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      let match;
+      while ((match = /\r?\n\r?\n/.exec(buffer))) {
+        const raw = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
+        const lines = raw.split(/\r?\n/);
+        const data = lines
+          .filter((x) => x.startsWith("data:"))
+          .map((x) => x.slice(5).trimStart())
+          .join("\n");
+        if (!data) continue;
+        const frame: Frame = JSON.parse(data);
+        if (
+          frame.version !== 1 ||
+          !eventTypes.includes(frame.type) ||
+          !Number.isSafeInteger(frame.sequence) ||
+          frame.event_id !== frame.run_id + ":" + frame.sequence ||
+          !lines.includes("event: " + frame.type) ||
+          !lines.includes("id: " + frame.event_id)
+        )
+          throw Error("Invalid stream event.");
+        if (frame.sequence <= seq) continue;
+        if (frame.sequence !== seq + 1)
+          throw Error("Stream interrupted. Reconnect to recover.");
+        seq = frame.sequence;
+        yield frame;
+      }
+      if (done) break;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

@@ -7,12 +7,14 @@ from typing import Literal
 from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+PROJECT_ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
+
 
 class Settings(BaseSettings):
     """Runtime configuration for the backend."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_ENV_FILE,
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -24,6 +26,12 @@ class Settings(BaseSettings):
     database_url: SecretStr = SecretStr("")
     database_direct_url: SecretStr = SecretStr("")
     persistence_enabled: bool = False
+    observability_enabled: bool = False
+    stream_poll_seconds: float = Field(default=0.8, ge=0.2, le=10)
+    stream_heartbeat_seconds: int = Field(default=12, ge=2, le=60)
+    stream_max_clients: int = Field(default=12, ge=1, le=64)
+    stream_max_workers: int = Field(default=4, ge=1, le=16)
+    stream_context_chars: int = Field(default=240, ge=40, le=500)
     database_schema: str = Field(default="rag_application", pattern=r"^[a-z][a-z0-9_]{0,62}$")
     database_pool_size: int = Field(default=3, ge=1, le=10)
     database_timeout_seconds: int = Field(default=10, ge=1, le=60)
@@ -62,7 +70,7 @@ class DocumentSettings(BaseSettings):
     """Multi-format document ingestion and retrieval settings."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_ENV_FILE,
         env_prefix="DOCUMENT_",
         case_sensitive=False,
         extra="ignore",

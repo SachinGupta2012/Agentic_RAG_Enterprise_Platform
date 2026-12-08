@@ -23,7 +23,8 @@ Persistence is implemented, migrated and locally enabled on Neon, with four live
 and a separate-process restart check passed. The Phase 4 closure checks passed 327 tests (6 skips);
 all 10 targeted generation/judging
 cases executed successfully. Q038, Q045, Q048 and Q052 remain known semantic limitations.
-A frontend and unconditional semantic-quality acceptance remain future work.
+The Phase 7 React workspace supports streaming conversations, evidence inspection and search.
+See [Frontend application](docs/14_FRONTEND_APPLICATION.md) for local startup and verification.
 
 ## Runtime flow
 

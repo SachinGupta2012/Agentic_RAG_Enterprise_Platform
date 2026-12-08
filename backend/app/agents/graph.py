@@ -20,6 +20,7 @@ from langsmith.run_helpers import tracing_context
 
 from app.agents.config import OrchestrationSettings
 from app.agents.knowledge import build_knowledge_proposal
+from app.agents.progress import clarify_reference, notify, retrieval_topic
 from app.agents.request_parts import (
     MAX_REQUEST_PARTS,
     evidence_clarification,
@@ -50,6 +51,7 @@ from app.generation.service import (
     TicketStore,
     bound_sources,
 )
+from app.observability import async_span, error, fields
 from app.providers.chat import ProviderError, ProviderNotConfigured, ProviderRateLimited
 from app.retrieval.pii import redact_pii
 from app.retrieval.schemas import RetrievalFilters, RetrievalSearchRequest
@@ -121,6 +123,12 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
             update(data, request_parts=parts), "unsupported_request", outcome="escalated"
         )
     retrieval_target, part_targets = route_request_parts(parts)
+    if clarify_reference.get() and len(parts) == 1:
+        return terminal(
+            update(data, request_parts=parts),
+            "followup_reference_unclear",
+            outcome="needs_clarification",
+        )
     intent = "general_support"
     for label, pattern in [
         ("billing", r"\b(invoice|refund|billing|payment)\b"),
@@ -133,7 +141,7 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
     return update(
         data,
         next_node="retrieval",
-        query=answerable_query,
+        query=(answerable_query + " " + retrieval_topic.get()).strip()[:2000],
         supported_query=answerable_query,
         request_parts=parts,
         intent=intent,
@@ -220,6 +228,7 @@ def _document_evidence(
 
 
 def retrieval(data: WorkData, context: RunContext) -> WorkData:
+    fields(mode=data.retrieval_target)
     started = time.perf_counter()
     sources: list[EvidenceSource] = []
     ranks: dict[str, int] = {}
@@ -483,9 +492,12 @@ OPERATIONS: dict[Node, Callable[[WorkData, RunContext], WorkData]] = {
 
 
 def wrapped(node: Node) -> Callable[..., Any]:
+    @async_span("workflow." + node)
     async def execute(state: WorkflowState, runtime: Runtime[RunContext]) -> dict[str, Any]:
         context, data = runtime.context, state["data"]
+        fields(run_id=data.run_id, node=node)
         started = time.perf_counter()
+        await notify("workflow.started", {"node": node})
         try:
             context.budget.remaining()
             if node == "retrieval":
@@ -533,7 +545,20 @@ def wrapped(node: Node) -> Callable[..., Any]:
             qa_checks=result.qa_checks,
             draft_usage=result.draft.usage if node == "resolution" and result.draft else {},
         )
+        fields(route=event.route, reason=event.reason)
+        if node == "qa":
+            failed_checks = [key for key, passed in event.qa_checks.items() if not passed]
+            fields(qa_failed=len(failed_checks), failed_checks=",".join(failed_checks))
         logger.info("orchestration_node", extra={"run_id": data.run_id, **event.model_dump()})
+        await notify(
+            "workflow.completed",
+            {
+                "node": node,
+                "route": event.route,
+                "reason": event.reason,
+                "duration_ms": event.duration_ms,
+            },
+        )
         return {"data": result, "events": [event]}
 
     return execute
@@ -553,6 +578,7 @@ class Orchestrator:
         builder.add_edge(START, "triage")
         self.graph = builder.compile()
 
+    @async_span("workflow.run")
     async def run(
         self,
         request: OrchestrationRequest,
@@ -586,6 +612,7 @@ class Orchestrator:
             model=generation.settings.model_for(provider),
             redaction_counts=redactions.as_dict(),
         )
+        fields(run_id=data.run_id)
         budget = RunBudget(
             self.settings.timeout_seconds,
             self.settings.max_llm_attempts,
@@ -681,4 +708,12 @@ class Orchestrator:
                 **result.counters,
             },
         )
+        fields(
+            outcome=result.outcome,
+            reason=result.reason,
+            status=data.http_status,
+            citations=len(result.response.sources) if result.response else 0,
+        )
+        if data.http_status >= 500:
+            error()
         return result, data.http_status
