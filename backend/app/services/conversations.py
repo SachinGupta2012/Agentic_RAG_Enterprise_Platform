@@ -6,8 +6,13 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
+from psycopg import Error as DriverError
+from psycopg import sql
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.state import OrchestrationResult
@@ -64,16 +69,63 @@ def result_snapshot(result: OrchestrationResult) -> tuple[dict, list[dict]]:
 
 class ConversationService:
     async def stream_run(
-        self, cid: UUID, rid: UUID, kind: str = "", data: dict | None = None
+        self,
+        cid: UUID,
+        rid: UUID,
+        kind: str = "",
+        data: dict | None = None,
+        *,
+        progress_pair: tuple[dict, ...] = (),
     ) -> WorkflowRun:
         async with self.sessions.begin() as session:
-            await self.bounds(session)
-            await self.conversation(session, cid)
-            run = await session.scalar(
+            if kind in {"workflow.started", "workflow.completed"}:
+                entries = progress_pair or ({"kind": kind, "data": data or {}, "at": timestamp()},)
+                if progress_pair and (
+                    [e["kind"] for e in entries] != ["workflow.started", "workflow.completed"]
+                    or entries[0]["data"]["node"] != entries[1]["data"]["node"]
+                    or entries[0]["data"]["node"] not in {"triage", "qa"}
+                ):
+                    raise ValueError("Invalid pure-node event pair")
+                connection = await session.connection()
+                driver = (await connection.get_raw_connection()).driver_connection
+                schema = sql.Identifier(self.settings.database_schema)
+                progress_sql = sql.SQL(
+                    "UPDATE {s}.workflow_runs AS r SET stream=jsonb_set(r.stream, '{{events}}', "
+                    "(r.stream->'events') || %s) FROM {s}.conversations AS c "
+                    "WHERE r.id=%s AND r.conversation_id=%s AND c.id=r.conversation_id "
+                    "AND c.expires_at > now() AND r.status='running' "
+                    "AND r.stream->'events' IS NOT NULL "
+                    "AND (r.stream->>'cancel_requested')::boolean IS NOT TRUE RETURNING r.*"
+                ).format(s=schema)
+                timeout = str(self.settings.database_timeout_seconds * 1000)
+                # Same short transaction and commit barrier; send the timeout settings
+                # and append without waiting a network round trip between statements.
+                try:
+                    async with driver.cursor(row_factory=dict_row) as cursor:
+                        async with driver.pipeline():
+                            await driver.execute(
+                                "SELECT set_config('statement_timeout', %s, true), "
+                                "set_config('lock_timeout', %s, true)",
+                                (timeout, timeout),
+                            )
+                            await cursor.execute(progress_sql, (Jsonb(list(entries)), rid, cid))
+                        row = await cursor.fetchone()
+                except DriverError:
+                    raise SQLAlchemyError("Progress persistence failed.") from None
+                if row is not None:
+                    return WorkflowRun(**row)
+            else:
+                await self.bounds(session)
+            statement = (
                 select(WorkflowRun)
-                .where(WorkflowRun.id == rid, WorkflowRun.conversation_id == cid)
-                .with_for_update()
+                .join(Conversation, Conversation.id == WorkflowRun.conversation_id)
+                .where(
+                    WorkflowRun.id == rid, Conversation.id == cid, Conversation.expires_at > now()
+                )
             )
+            if kind:
+                statement = statement.with_for_update(of=WorkflowRun)
+            run = await session.scalar(statement)
             if not run or not run.stream:
                 raise HTTPException(404, "Stream unavailable.")
             meta = dict(run.stream)
@@ -94,7 +146,7 @@ class ConversationService:
                     return run
                 meta["events"] = [
                     *meta["events"],
-                    {"kind": kind, "data": data or {}, "at": timestamp()},
+                    *(progress_pair or ({"kind": kind, "data": data or {}, "at": timestamp()},)),
                 ]
                 run.stream = meta
             return run
@@ -170,10 +222,11 @@ class ConversationService:
     async def bounds(self, session: AsyncSession) -> None:
         timeout = str(self.settings.database_timeout_seconds * 1000)
         await session.execute(
-            text("SELECT set_config('statement_timeout', :timeout, true)"), {"timeout": timeout}
-        )
-        await session.execute(
-            text("SELECT set_config('lock_timeout', :timeout, true)"), {"timeout": timeout}
+            text(
+                "SELECT set_config('statement_timeout', :timeout, true), "
+                "set_config('lock_timeout', :timeout, true)"
+            ),
+            {"timeout": timeout},
         )
 
     async def conversation(self, session: AsyncSession, identity: UUID) -> Conversation:
@@ -243,7 +296,6 @@ class ConversationService:
                 .values(status="interrupted", finished_at=timestamp)
             )
 
-    @async_span("persistence.begin")
     async def begin(
         self,
         identity: UUID,
@@ -253,6 +305,22 @@ class ConversationService:
         context: bool = False,
         regenerate: UUID | None = None,
     ) -> tuple[UUID, dict | None, int]:
+        run = await self.reserve_run(
+            identity, submission, streaming=streaming, context=context, regenerate=regenerate
+        )
+        return run.id, run.result, run.http_status or 200
+
+    @async_span("persistence.begin")
+    async def reserve_run(
+        self,
+        identity: UUID,
+        submission: SubmitMessage,
+        *,
+        streaming: bool,
+        context: bool,
+        regenerate: UUID | None,
+    ) -> WorkflowRun:
+        """Return the committed snapshot, also used as the first SSE delivery frame."""
         fingerprint = hashlib.sha256(submission.request.model_dump_json().encode()).hexdigest()
         async with self.sessions.begin() as session:
             await self.bounds(session)
@@ -273,7 +341,7 @@ class ConversationService:
                 if prior.request_hash != fingerprint:
                     raise HTTPException(409, "Idempotency key was used for a different request.")
                 if prior.status == "completed":
-                    return prior.id, prior.result, prior.http_status or 200
+                    return prior
                 raise HTTPException(409, {"run_id": str(prior.id), "status": prior.status})
             timestamp = now()
             metadata = None
@@ -350,7 +418,7 @@ class ConversationService:
             await session.flush()
             run_id = run.id
             fields(run_id=str(run_id), stream_trace_id=(metadata or {}).get("trace_id"))
-        return run_id, None, 200
+        return run
 
     @async_span("persistence.finish")
     async def finish(

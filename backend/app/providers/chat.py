@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
-from app.core.io_budget import active_budget
+from app.core.io_budget import BudgetExceeded, active_budget
 from app.generation.config import GenerationSettings, Provider
 from app.observability import error, fields, span
 
@@ -71,6 +71,15 @@ class RequestBudget:
         self._cooldown = 0.0
 
     def reserve(self, tokens: int) -> Reservation:
+        return self._admit(tokens, reserve=True)
+
+    def check_available(self, tokens: int | None = None) -> None:
+        """Observe known cooldowns and exhausted windows without reserving capacity."""
+        self._admit(
+            tokens if tokens is not None else self.settings.max_output_tokens + 1, reserve=False
+        )
+
+    def _admit(self, tokens: int, *, reserve: bool) -> Reservation:
         with self._lock:
             now = self.clock()
             while self._events and now - self._events[0].timestamp >= 60:
@@ -97,12 +106,17 @@ class RequestBudget:
                     ):
                         raise ProviderRateLimited(60 - (now - event.timestamp))
             reservation = Reservation(now, tokens)
-            self._events.append(reservation)
+            if reserve:
+                self._events.append(reservation)
             return reservation
 
     def reconcile(self, reservation: Reservation, actual_tokens: int) -> None:
         with self._lock:
             reservation.tokens = actual_tokens
+
+    def release_unused(self, reservation: Reservation) -> None:
+        with self._lock:
+            self._events = deque(event for event in self._events if event is not reservation)
 
     def cooldown(self, seconds: float) -> None:
         with self._lock:
@@ -210,7 +224,11 @@ class HTTPChatClient:
                 run_budget = active_budget.get()
                 timeout = self.settings.timeout_seconds
                 if run_budget is not None:
-                    timeout = min(timeout, run_budget.reserve("llm", tokens))
+                    try:
+                        timeout = min(timeout, run_budget.reserve("llm", tokens))
+                    except BudgetExceeded:
+                        self.budget.release_unused(reservation)
+                        raise
                 try:
                     with span("generation.http_attempt"):
                         fields(provider=self.provider, attempt=attempt + 1)
@@ -297,6 +315,8 @@ class HTTPChatClient:
                         and value >= 0
                     }
                     if "total_tokens" in counts:
+                        if run_budget is not None:
+                            run_budget.report_usage(counts["total_tokens"])
                         fields(total_tokens=counts["total_tokens"])
                         self.budget.reconcile(reservation, counts["total_tokens"])
                     return Completion(text, counts, reported_model)

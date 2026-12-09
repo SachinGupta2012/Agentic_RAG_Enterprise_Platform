@@ -10,6 +10,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -20,7 +21,7 @@ from langsmith.run_helpers import tracing_context
 
 from app.agents.config import OrchestrationSettings
 from app.agents.knowledge import build_knowledge_proposal
-from app.agents.progress import clarify_reference, notify, retrieval_topic
+from app.agents.progress import batch_observer, clarify_reference, notify, retrieval_topic
 from app.agents.request_parts import (
     MAX_REQUEST_PARTS,
     evidence_clarification,
@@ -40,16 +41,25 @@ from app.agents.state import (
     WorkflowState,
     merge_events,
 )
+from app.core.config import get_document_settings
 from app.core.io_budget import BudgetExceeded, RunBudget, active_budget
 from app.documents.reranking import RerankerError
-from app.documents.retrieval import DocumentRetriever
-from app.documents.schemas import DocumentSearchRequest
+from app.documents.retrieval import DocumentRetriever, FacetSearchRequest
+from app.generation.coverage import observe_coverage, record_limited_repair
+from app.generation.requirements import (
+    documented_steps,
+    missing_requirements,
+    representatives,
+    selection_facets,
+    terms,
+)
 from app.generation.schemas import EvidenceSource, GenerationRequestPart
 from app.generation.service import (
     PART_PROMPT_VERSION,
     ResponseService,
     TicketStore,
     bound_sources,
+    generation_context,
 )
 from app.observability import async_span, error, fields
 from app.providers.chat import ProviderError, ProviderNotConfigured, ProviderRateLimited
@@ -71,7 +81,11 @@ class RunContext:
 
 
 def update(data: WorkData, **changes: Any) -> WorkData:
-    return WorkData.model_validate({**data.model_dump(), **changes})
+    # Preserve caller field presence on the nested request (including an explicit
+    # top_k equal to its default) across node transitions.
+    return WorkData.model_validate(
+        {**data.model_dump(exclude={"request"}), "request": data.request, **changes}
+    )
 
 
 def terminal(
@@ -104,6 +118,8 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
     }:
         return terminal(data, "more_details_needed", outcome="needs_clarification")
     parts = partition_request(data.original_query)
+    for part in parts:
+        observe_coverage("part", part.text)
     if len(parts) > MAX_REQUEST_PARTS or any(len(part.text) < 3 for part in parts):
         return terminal(
             update(data, request_parts=parts),
@@ -123,6 +139,9 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
             update(data, request_parts=parts), "unsupported_request", outcome="escalated"
         )
     retrieval_target, part_targets = route_request_parts(parts)
+    if context.document_retriever is None or context.filters.model_dump(exclude_none=True):
+        retrieval_target = "ticket"
+        part_targets = dict.fromkeys(part_targets, "ticket")
     if clarify_reference.get() and len(parts) == 1:
         return terminal(
             update(data, request_parts=parts),
@@ -130,6 +149,7 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
             outcome="needs_clarification",
         )
     intent = "general_support"
+    context.generation.check_availability(data.provider)
     for label, pattern in [
         ("billing", r"\b(invoice|refund|billing|payment)\b"),
         ("account", r"\b(account|password|login|portal)\b"),
@@ -155,6 +175,52 @@ def triage(data: WorkData, context: RunContext) -> WorkData:
 
 def can_investigate(data: WorkData, context: RunContext) -> bool:
     return context.settings.investigation_enabled and data.investigations == 0
+
+
+def can_repair(data: WorkData, context: RunContext) -> bool:
+    if not can_investigate(data, context) or data.drafts >= context.settings.max_drafts:
+        return False
+    budget = context.budget
+    cost = budget.last_reservation
+    if (
+        budget.llm_attempts < budget.attempt_limit
+        and budget.tokens_reserved + cost <= budget.token_limit
+    ):
+        try:
+            context.generation.check_availability(data.provider, cost or None)
+            return True
+        except ProviderRateLimited:
+            pass
+    budget.repairs_skipped_budget += 1
+    record_limited_repair()
+    return False
+
+
+def user_outcome(data: WorkData) -> str:
+    notices = required_notices(data.request_parts)
+    messages = {
+        "provider_quota": "The AI provider's usage limit has been reached. Please retry after the cooldown.",
+        "provider_unavailable": "The generation service is temporarily unavailable. Please try again later.",
+        "provider_configuration": "The generation service is unavailable.",
+        "retrieval_unavailable": "The knowledge search service is temporarily unavailable.",
+        "unverified_evidence": "I could not verify a reliable answer against the retrieved sources.",
+        "qa_rejected": "I could not verify a reliable answer against the retrieved sources.",
+    }
+    if data.outcome == "unavailable" or data.reason in messages:
+        notices.insert(
+            0,
+            messages.get(
+                data.reason, "The request could not complete within the available limits."
+            ),
+        )
+    elif data.outcome == "needs_clarification" and not notices:
+        notices.append("Please provide more detail about the system or task you mean.")
+    elif not notices or any(p.disposition == "supported" for p in data.request_parts):
+        notices.insert(
+            0,
+            "The retrieved sources do not contain enough verified information to answer this request.",
+        )
+    return "\n\n".join(notices)
 
 
 def refined_query(query: str) -> str:
@@ -204,13 +270,46 @@ def _document_evidence(
 ) -> tuple[list[EvidenceSource], dict[str, int], str, str]:
     if context.document_retriever is None:
         return [], {}, "hybrid_rrf_mmr_rerank", "support_documents_v2"
+    depth = data.request.top_k
+    procedural = re.search(
+        r"\b(?:how (?:do|can|to)|compare|contrast|command|procedure|steps|work together)\b",
+        data.query,
+        re.I,
+    )
+    if procedural and "top_k" not in data.request.model_fields_set:
+        depth = max(depth, get_document_settings().procedure_candidate_depth)
+    search_query = data.query
+    if re.search(r"\b(?:verify|validate|demonstrate)\b", search_query, re.I) and procedural:
+        search_query += " testing procedure"
+    supported = [p.text for p in data.request_parts if p.disposition == "supported"]
+    facets = [
+        f for p in supported for f in (selection_facets(p) or ([p] if len(supported) > 1 else []))
+    ]
     result = context.document_retriever.retrieve(
-        DocumentSearchRequest(query=data.query, top_k=data.request.top_k)
+        FacetSearchRequest(query=search_query, top_k=depth, facets=tuple(facets))
     )
     sources: list[EvidenceSource] = []
     ranks: dict[str, int] = {}
+    seen: set[tuple[str, str]] = set()
+    available = context.generation.settings.context_chars
+    # Share the existing prompt budget across more source sections. Explicit caller
+    # limits and collection ownership still apply.
+    window = min(1500, available // max(1, len(result.ranked)) - 260)
+    texts = [r.candidate.section + " " + r.candidate.text for r in result.ranked]
+    focus: dict[int, list[str]] = {}
+    for facet in facets:
+        for best in representatives([facet], texts):
+            focus.setdefault(best, []).append(facet)
     for index, ranked in enumerate(result.ranked, 1):
         candidate = ranked.candidate
+        observe_coverage("candidate", candidate.text)
+        excerpt = document_window(
+            candidate.text, data.query, max(180, window), focus.get(index - 1, facets)
+        )
+        identity = (candidate.source, " ".join(excerpt.split()))
+        if identity in seen:
+            continue
+        seen.add(identity)
         citation_id = f"DOC:{candidate.chunk_id[:12]}"
         ranks[citation_id] = index
         sources.append(
@@ -221,10 +320,49 @@ def _document_evidence(
                 customer_query=(
                     f"{candidate.source} | {candidate.section} | position {candidate.position}"
                 ),
-                resolution=candidate.text,
+                resolution=excerpt,
             )
         )
     return sources, ranks, "hybrid_rrf_mmr_rerank", context.document_retriever.store.collection_name
+
+
+def document_window(text: str, query: str, budget: int, facets: list[str] | None = None) -> str:
+    """Keep a contiguous verbatim window; prefer the head when coverage ties."""
+    limit = min(1500, budget)
+    if len(text) <= limit:
+        return text
+    query_terms = {
+        term for term in re.findall(r"[\w.-]+", query.casefold()) if len(term) > 2 or term.isdigit()
+    }
+    starts = [0, *(m.end() for m in re.finditer(r"\s+", text))]
+    best_score = (-1, -1)
+    best = text[:limit]
+    next_start = 0
+    facet_words = [terms(f) for f in (facets or [])]
+    for start in starts:
+        if start and start < next_start:
+            continue
+        window = text[start : start + limit]
+        words = terms(window) if facets else set()
+        score = (
+            sum(len(topic & words) for topic in facet_words),
+            len(query_terms.intersection(re.findall(r"[\w.-]+", window.casefold()))),
+        )
+        if score > best_score:
+            best_score, best = score, window
+        next_start = start + limit // 4
+    return best
+
+
+def prioritize_parts(parts: list[str], sources: list[EvidenceSource]) -> list[EvidenceSource]:
+    """Reserve an early slot for each distinct facet before applying the shared budget."""
+    if len(parts) < 2 or not sources:
+        return sources
+
+    first = representatives(
+        parts, [" ".join((s.subject, s.customer_query, s.resolution)) for s in sources]
+    )
+    return [sources[i] for i in first] + [s for i, s in enumerate(sources) if i not in first]
 
 
 def retrieval(data: WorkData, context: RunContext) -> WorkData:
@@ -240,13 +378,23 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
     for source_target in targets:
         if source_target == "ticket":
             found, found_ranks, mode, collection = _ticket_evidence(data, context)
+            for source in found:
+                observe_coverage("candidate", source.resolution)
         else:
             found, found_ranks, mode, collection = _document_evidence(data, context)
         sources.extend(found)
         ranks.update(found_ranks)
         modes.append(mode)
         collections.append(collection)
-    sources = bound_sources(sources, context.generation.settings.context_chars)
+    parts = [
+        facet
+        for p in data.request_parts
+        if p.disposition == "supported"
+        for facet in (selection_facets(p.text) or [p.text])
+    ]
+    sources = bound_sources(
+        prioritize_parts(parts, sources), context.generation.settings.context_chars
+    )
     issues: dict[str, set[str]] = {}
     for source in sources:
         if not source.ticket_id.startswith("DOC:") and len(source.customer_query) >= 20:
@@ -275,6 +423,7 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
         draft=None,
         draft_version=None,
         answered_part_ids=[],
+        partial_part_ids=[],
         clarified_part_ids=[],
         retrieval_mode="+".join(dict.fromkeys(modes)),
         collection="+".join(dict.fromkeys(collections)),
@@ -293,11 +442,11 @@ def alternate_retrieval_target(data: WorkData, context: RunContext) -> Retrieval
     if (
         data.retrieval_target == "ticket"
         and context.document_retriever is not None
+        and not context.filters.model_dump(exclude_none=True)
         and "document" not in attempted
     ):
         return "document"
-    if data.retrieval_target == "document" and "ticket" not in attempted:
-        return "ticket"
+    # An unrelated support incident cannot establish a reference procedure.
     return None
 
 
@@ -357,19 +506,24 @@ def resolution(data: WorkData, context: RunContext) -> WorkData:
     draft.query_pii_redactions = dict(data.redaction_counts)
     if draft.status == "answered":
         clarified = [
-            evidence_clarification(part)
+            evidence_clarification(
+                part,
+                data.retrieval_target,
+                part.part_id in generated.partial_part_ids,
+                generated.missing_facets.get(part.part_id),
+            )
             for part in supported_parts
-            if part.part_id in generated.unanswered_part_ids
+            if part.part_id in generated.unanswered_part_ids | generated.partial_part_ids
         ]
         notices = [*clarified, *required_notices(data.request_parts)]
         if notices:
             draft.answer = "\n\n".join([draft.answer, *notices])
     target: Node = "qa" if draft.status == "answered" else "end"
-    if draft.reason == "unverified_evidence" and can_investigate(data, context):
+    if draft.reason == "unverified_evidence" and can_repair(data, context):
         target = "investigation"
     if (
         draft.reason == "model_abstained"
-        and can_investigate(data, context)
+        and can_repair(data, context)
         and data.retrievals < context.settings.max_retrievals
         and (
             alternate_retrieval_target(data, context) is not None
@@ -382,6 +536,9 @@ def resolution(data: WorkData, context: RunContext) -> WorkData:
         draft=draft,
         draft_version=data.context_version,
         answered_part_ids=sorted(generated.answered_part_ids),
+        partial_part_ids=sorted(generated.partial_part_ids),
+        missing_facets=generated.missing_facets,
+        claim_owners=list(generated.claim_owners),
         clarified_part_ids=sorted(generated.unanswered_part_ids),
         next_node=target,
         reason="qa_rejected"
@@ -400,15 +557,15 @@ def qa(data: WorkData, context: RunContext) -> WorkData:
     sources = {source.source_id: source for source in draft.sources}
     original = {source.ticket_id: source for source in data.sources}
     expected_context = json.dumps(
-        {
-            "question": data.supported_query,
-            "sources": [s.model_dump() for s in draft.sources],
-            "request_parts": [
-                GenerationRequestPart(part_id=part.part_id, text=part.text).model_dump()
+        generation_context(
+            data.supported_query,
+            draft.sources,
+            [
+                GenerationRequestPart(part_id=part.part_id, text=part.text)
                 for part in data.request_parts
                 if part.disposition == "supported"
             ],
-        },
+        ),
         ensure_ascii=False,
     )
     citations_valid = bool(draft.claims) and all(
@@ -433,14 +590,35 @@ def qa(data: WorkData, context: RunContext) -> WorkData:
         for claim in draft.claims
     ]
     clarified = [
-        evidence_clarification(part)
+        evidence_clarification(
+            part,
+            data.retrieval_target,
+            part.part_id in data.partial_part_ids,
+            data.missing_facets.get(part.part_id),
+        )
         for part in data.request_parts
-        if part.part_id in data.clarified_part_ids
+        if part.part_id in data.clarified_part_ids or part.part_id in data.partial_part_ids
     ]
     notices = [*clarified, *required_notices(data.request_parts)]
     expected_answer = "\n\n".join([*lines, *notices])
     supported_parts = [part for part in data.request_parts if part.disposition == "supported"]
     non_supported_parts = [part for part in data.request_parts if part.disposition != "supported"]
+    gaps = {
+        p.part_id: gap
+        for p in supported_parts
+        if p.part_id in data.answered_part_ids
+        if (
+            gap := missing_requirements(
+                p.text,
+                [
+                    (c.text, " ".join(e.quote for e in c.evidence))
+                    for owner, c in zip(data.claim_owners, draft.claims, strict=False)
+                    if owner == p.part_id
+                ],
+                documented_steps(p.text, [s.resolution for s in draft.sources]),
+            )
+        )
+    }
     checks = {
         "answered": draft.status == "answered" and draft.reason == "supported_claims",
         "context_version": data.draft_version == data.context_version,
@@ -450,20 +628,28 @@ def qa(data: WorkData, context: RunContext) -> WorkData:
         "source_identity": bool(draft.sources)
         and len(sources) == len(draft.sources)
         and all(
-            source.ticket_id in original and source == original[source.ticket_id]
-            for source in draft.sources
+            source.source_id == f"S{index}"
+            and source.ticket_id in original
+            and source
+            == original[source.ticket_id].model_copy(update={"source_id": source.source_id})
+            for index, source in enumerate(draft.sources, 1)
         ),
         "context_hash": draft.context_sha256
         == hashlib.sha256(expected_context.encode()).hexdigest(),
         "citations_and_quotes": citations_valid,
         "answer_matches_claims": draft.answer == expected_answer,
         "request_part_completeness": bool(supported_parts)
+        and len(data.claim_owners) == len(draft.claims)
+        and set(data.claim_owners) == set(data.answered_part_ids)
+        and gaps == data.missing_facets
+        and set(gaps).issubset(data.partial_part_ids)
         and bool(data.answered_part_ids)
+        and set(data.partial_part_ids).issubset(data.answered_part_ids)
         and not (set(data.answered_part_ids) & set(data.clarified_part_ids))
         and {part.part_id for part in supported_parts}
         == set(data.answered_part_ids) | set(data.clarified_part_ids)
         and all(
-            evidence_clarification(part) in draft.answer
+            evidence_clarification(part, data.retrieval_target) in draft.answer
             for part in supported_parts
             if part.part_id in data.clarified_part_ids
         )
@@ -474,7 +660,7 @@ def qa(data: WorkData, context: RunContext) -> WorkData:
         data,
         qa_checks=checks,
         outcome="answered" if passed else None,
-        next_node="end" if passed else "investigation" if can_investigate(data, context) else "end",
+        next_node="end" if passed else "investigation" if can_repair(data, context) else "end",
         reason="qa_passed" if passed else "qa_rejected",
     )
     return (
@@ -497,7 +683,13 @@ def wrapped(node: Node) -> Callable[..., Any]:
         context, data = runtime.context, state["data"]
         fields(run_id=data.run_id, node=node)
         started = time.perf_counter()
-        await notify("workflow.started", {"node": node})
+        # Pure nodes have no remote side effects. Commit both observations before
+        # accepting their transition. External I/O nodes still commit start first.
+        batch = batch_observer.get() if node in {"triage", "qa"} else None
+        began = datetime.now(UTC).isoformat() if batch else ""
+        if not batch:
+            await notify("workflow.started", {"node": node})
+        context.budget.progress_ms += (time.perf_counter() - started) * 1000
         try:
             context.budget.remaining()
             if node == "retrieval":
@@ -513,6 +705,8 @@ def wrapped(node: Node) -> Callable[..., Any]:
         except BudgetExceeded as exc:
             result = terminal(data, str(exc), outcome="unavailable", http_status=503)
         except ProviderRateLimited as exc:
+            if data.drafts > 1:
+                record_limited_repair()
             result = terminal(
                 data,
                 reason="provider_quota",
@@ -550,15 +744,27 @@ def wrapped(node: Node) -> Callable[..., Any]:
             failed_checks = [key for key, passed in event.qa_checks.items() if not passed]
             fields(qa_failed=len(failed_checks), failed_checks=",".join(failed_checks))
         logger.info("orchestration_node", extra={"run_id": data.run_id, **event.model_dump()})
-        await notify(
-            "workflow.completed",
-            {
-                "node": node,
-                "route": event.route,
-                "reason": event.reason,
-                "duration_ms": event.duration_ms,
-            },
-        )
+        before_write = time.perf_counter()
+        completed = {
+            "node": node,
+            "route": event.route,
+            "reason": event.reason,
+            "duration_ms": event.duration_ms,
+        }
+        if batch:
+            await batch(
+                (
+                    {"kind": "workflow.started", "at": began, "data": {"node": node}},
+                    {
+                        "kind": "workflow.completed",
+                        "at": datetime.now(UTC).isoformat(),
+                        "data": completed,
+                    },
+                )
+            )
+        else:
+            await notify("workflow.completed", completed)
+        context.budget.progress_ms += (time.perf_counter() - before_write) * 1000
         return {"data": result, "events": [event]}
 
     return execute
@@ -685,13 +891,18 @@ class Orchestrator:
                 "investigations": data.investigations,
                 "llm_http_attempts": budget.llm_attempts,
                 "tokens_reserved": budget.tokens_reserved,
+                "reported_tokens": budget.reported_tokens,
+                "usage_reports": budget.usage_reports,
+                "progress_observer_ms": round(budget.progress_ms),
+                "repairs_skipped_budget": budget.repairs_skipped_budget,
+                "answered_parts": len(data.answered_part_ids),
+                "partial_parts": len(data.partial_part_ids),
+                "unanswered_parts": len(data.clarified_part_ids)
+                + sum(part.disposition != "supported" for part in data.request_parts),
                 "read_operations": budget.reads,
             },
             total_latency_ms=round((time.perf_counter() - started) * 1000, 2),
-            handoff_summary=None
-            if data.outcome == "answered"
-            else "\n\n".join(required_notices(data.request_parts))
-            or "No verified answer was produced. Use the reason code to clarify or route this request.",
+            handoff_summary=None if data.outcome == "answered" else user_outcome(data),
         )
         logger.info(
             "orchestration_complete",

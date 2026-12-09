@@ -56,6 +56,26 @@ class PartitionedGeneratedPayload(BaseModel):
     unanswered_request_part_ids: list[str] = Field(max_length=5)
 
 
+class PassageReference(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source_id: str
+    passage_id: int
+
+
+class PassageClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_part_id: str
+    text: str
+    evidence: list[PassageReference]
+
+
+class PassageDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: Literal["answered", "insufficient_evidence"]
+    claims: list[PassageClaim]
+    unanswered_request_part_ids: list[str]
+
+
 class ResponseResult(BaseModel):
     status: Literal["answered", "insufficient_evidence"]
     answer: str

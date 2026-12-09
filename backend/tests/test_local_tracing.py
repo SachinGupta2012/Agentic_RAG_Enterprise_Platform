@@ -56,7 +56,9 @@ def test_request_privacy_and_disabled_storage(traced):
 def test_stream_trace_follows_worker_and_replay(traced):
     app, exporter = traced
     cid, rid = uuid4(), uuid4()
-    row = SimpleNamespace(stream=new_stream(), status="running", finished_at=None, result=None)
+    row = SimpleNamespace(
+        id=rid, stream=new_stream(), status="running", finished_at=None, result=None
+    )
     history = SimpleNamespace(
         settings=SimpleNamespace(
             stream_max_workers=4,
@@ -64,12 +66,14 @@ def test_stream_trace_follows_worker_and_replay(traced):
             stream_poll_seconds=0.001,
             stream_heartbeat_seconds=5,
         ),
-        begin=AsyncMock(return_value=(rid, None, 200)),
+        reserve_run=AsyncMock(return_value=deepcopy(row)),
     )
 
-    async def read(_cid, _rid, kind="", data=None):
+    async def read(_cid, _rid, kind="", data=None, *, progress_pair=()):
         if kind == "fail":
             row.status = "failed"
+        elif progress_pair:
+            row.stream["events"].extend(deepcopy(progress_pair))
         elif kind:
             row.stream["events"].append({"kind": kind, "at": None, "data": data or {}})
         # Each database read returns a detached snapshot, including its status.
@@ -95,7 +99,7 @@ def test_stream_trace_follows_worker_and_replay(traced):
         first = client.post(path + "/messages/stream", json=request)
         assert first.status_code == 200 and "event: answer.delta" in first.text
         assert client.get(path + f"/runs/{rid}/events").text == first.text
-        history.begin.return_value = rid, row.result, 200
+        history.reserve_run.return_value = deepcopy(row)
         assert client.post(path + "/messages/stream", json=request).text == first.text
     spans = exporter.get_finished_spans()
     requests = [s for s in spans if s.name == "http.request"]

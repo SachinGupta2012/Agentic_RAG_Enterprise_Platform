@@ -73,6 +73,9 @@ class WorkData(BaseModel):
     supported_query: str
     request_parts: list[RequestPart] = Field(default_factory=list)
     answered_part_ids: list[str] = Field(default_factory=list)
+    partial_part_ids: list[str] = Field(default_factory=list)
+    missing_facets: dict[str, list[str]] = Field(default_factory=dict)
+    claim_owners: list[str] = Field(default_factory=list)
     clarified_part_ids: list[str] = Field(default_factory=list)
     provider: Provider
     model: str

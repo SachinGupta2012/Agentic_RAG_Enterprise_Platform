@@ -14,13 +14,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.agents.dependencies import GraphRunner, get_orchestrator, get_trusted_filters
-from app.agents.progress import clarify_reference, observer, retrieval_topic
+from app.agents.progress import batch_observer, clarify_reference, observer, retrieval_topic
 from app.agents.state import OrchestrationResult
 from app.api.v1.conversations import History
 from app.documents.dependencies import get_document_retriever
 from app.documents.retrieval import DocumentRetriever
 from app.generation.dependencies import get_response_service
 from app.generation.service import ResponseService
+from app.models.persistence import WorkflowRun
 from app.observability import async_span, error, fields
 from app.observability import event as trace_event
 from app.retrieval.dependencies import get_ticket_store
@@ -82,16 +83,28 @@ async def cancel(cid: UUID, rid: UUID, history: History) -> dict:
 
 @async_span("workflow.worker")
 async def execute(
-    history: ConversationService, cid: UUID, rid: UUID, invoke: Callable[[], Awaitable]
+    history: ConversationService,
+    cid: UUID,
+    rid: UUID,
+    invoke: Callable[[], Awaitable],
+    initial: WorkflowRun | None = None,
 ) -> None:
+    @async_span("persistence.progress")
     async def observe(kind: str, data: dict) -> None:
         run = await history.stream_run(cid, rid, kind, data)
         if run.status != "running":
             raise HTTPException(409, "Execution stopped.")
 
+    @async_span("persistence.progress")
+    async def observe_pair(entries: tuple[dict, ...]) -> None:
+        run = await history.stream_run(cid, rid, "workflow.completed", progress_pair=entries)
+        if run.status != "running":
+            raise HTTPException(409, "Execution stopped.")
+
+    batch_token = batch_observer.set(observe_pair)
     token = observer.set(observe)
     try:
-        run = await history.stream_run(cid, rid)
+        run = initial if initial is not None else await history.stream_run(cid, rid)
         fields(run_id=str(rid), stream_trace_id=(run.stream or {}).get("trace_id"))
         topic_token = retrieval_topic.set((run.stream or {}).get("topic", ""))
         clarify_reference.set(bool((run.stream or {}).get("clarify")))
@@ -111,11 +124,16 @@ async def execute(
             error()
             log.warning("stream_finalization_unconfirmed", extra={"run_id": str(rid)})
     finally:
+        batch_observer.reset(batch_token)
         observer.reset(token)
 
 
 async def delivery(
-    history: ConversationService, cid: UUID, rid: UUID, offset: int
+    history: ConversationService,
+    cid: UUID,
+    rid: UUID,
+    offset: int,
+    initial: WorkflowRun | None = None,
 ) -> AsyncIterator[str]:
     global subscribers
     subscribers += 1
@@ -123,7 +141,8 @@ async def delivery(
     first_event = first_answer = True
     try:
         while True:
-            run = await history.stream_run(cid, rid)
+            run = initial if initial is not None else await history.stream_run(cid, rid)
+            initial = None
             events = frames(rid, cid, run.stream or {}, run.status, run.result, run.finished_at)
             for event in events[offset:]:
                 offset = event["sequence"]
@@ -147,17 +166,23 @@ async def delivery(
 
 
 async def response(
-    history: ConversationService, cid: UUID, rid: UUID, last: str | None, *, replay: bool = False
+    history: ConversationService,
+    cid: UUID,
+    rid: UUID,
+    last: str | None,
+    *,
+    replay: bool = False,
+    initial: WorkflowRun | None = None,
 ) -> StreamingResponse:
     if subscribers >= history.settings.stream_max_clients:
         raise HTTPException(429, "Stream subscriber limit reached.")
     offset = cursor(last, rid)
-    run = await history.stream_run(cid, rid)
+    run = initial if initial is not None else await history.stream_run(cid, rid)
     fields(run_id=str(rid), stream_trace_id=(run.stream or {}).get("trace_id"), replay=replay)
     if offset > len(frames(rid, cid, run.stream or {}, run.status, run.result, run.finished_at)):
         raise HTTPException(409, "Cursor exceeds available history.")
     return StreamingResponse(
-        delivery(history, cid, rid, offset),
+        delivery(history, cid, rid, offset, initial=run),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Run-ID": str(rid)},
     )
@@ -191,7 +216,7 @@ async def submit(
         if len(workers) >= history.settings.stream_max_workers:
             raise HTTPException(429, "Workflow capacity reached.", headers={"Retry-After": "2"})
         try:
-            rid, saved, _ = await history.begin(
+            reserved = await history.reserve_run(
                 cid,
                 submission,
                 streaming=True,
@@ -202,7 +227,9 @@ async def submit(
             if exc.status_code != 409 or not isinstance(exc.detail, dict):
                 raise
             return await response(history, cid, UUID(exc.detail["run_id"]), None, replay=True)
-        if saved is None:
+        rid = reserved.id
+        replay = reserved.status == "completed"
+        if not replay:
 
             async def invoke() -> tuple[OrchestrationResult, int]:
                 return await graph.run(
@@ -214,7 +241,7 @@ async def submit(
                     run_id=str(rid),
                 )
 
-            task = asyncio.create_task(execute(history, cid, rid, invoke))
+            task = asyncio.create_task(execute(history, cid, rid, invoke, initial=reserved))
             workers.add(task)
             task.add_done_callback(workers.discard)
-    return await response(history, cid, rid, None, replay=saved is not None)
+    return await response(history, cid, rid, None, replay=replay, initial=reserved)

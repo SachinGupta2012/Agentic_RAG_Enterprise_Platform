@@ -13,9 +13,9 @@ from typing import Any, TypedDict
 
 from pydantic import ValidationError
 
-from app.agents.request_parts import partition_request, required_notices
+from app.agents.request_parts import partition_request, required_notices, supported_query
 from app.core.config import DocumentSettings
-from app.documents.retrieval import DocumentRetriever
+from app.documents.retrieval import DocumentRetrievalResult, DocumentRetriever, FacetSearchRequest
 from app.documents.schemas import (
     DocumentAnswerRequest,
     DocumentAnswerResponse,
@@ -26,10 +26,17 @@ from app.documents.schemas import (
     document_response_schema,
 )
 from app.generation.config import GenerationSettings, Provider
+from app.generation.grounding import grounding_rejection, technical_rejection, unsupported_guarantee
+from app.generation.requirements import (
+    documented_steps,
+    missing_requirements,
+    requirements,
+    selection_facets,
+)
 from app.providers.chat import ChatBackend, HTTPChatClient, ProviderNotConfigured
 from app.retrieval.pii import redact_pii
 
-DOCUMENT_PROMPT_VERSION = "document-rag-v4"
+DOCUMENT_PROMPT_VERSION = "document-rag-v5"
 DOCUMENT_ABSTENTION = (
     "I don't have enough verified information in the indexed documents to answer reliably."
 )
@@ -110,26 +117,6 @@ def example_sources(query: str, sources: list[dict[str, object]]) -> set[str]:
     return matches
 
 
-def unsupported_guarantee(claim: str, evidence: str) -> bool:
-    """Reject unsupported reliability assertions; not a general entailment checker."""
-    concepts = (
-        r"\batomic(?:ally|ity)?\b",
-        r"\bexactly[- ]once\b",
-        r"\b(?:duplicate[- ]free|not duplicated|never duplicated|without duplication|no duplicates?)\b",
-        r"\bguarantee(?:s|d)?\b",
-    )
-
-    def asserts(text: str, pattern: str) -> bool:
-        for clause in re.split(r"[.;]|\bbut\b", text.casefold()):
-            for match in re.finditer(pattern, clause):
-                prefix = clause[max(0, match.start() - 35) : match.start()]
-                if not re.search(r"\b(?:not|cannot|can't|doesn't|no)\s+(?:\w+\s+){0,3}$", prefix):
-                    return True
-        return False
-
-    return any(asserts(claim, concept) and not asserts(evidence, concept) for concept in concepts)
-
-
 def unsupported_selection_role(claim: str, evidence: str) -> bool:
     """A component list alone cannot support assigning a selection responsibility."""
     normalized = claim.casefold().replace("\u2011", "-")
@@ -191,15 +178,28 @@ class DocumentAnswerService:
     ) -> DocumentAnswerResponse:
         started = time.perf_counter()
         provider = request.provider or self.generation_settings.provider
-        parts = partition_request(redact_pii(request.query)[0])
+        redacted, redactions = redact_pii(request.query)
+        parts = partition_request(redacted)
         supported_parts = [part for part in parts if part.disposition == "supported"]
         notices = required_notices(parts)
-        retrieval = self.retriever.retrieve(
-            DocumentSearchRequest(
-                query=request.query,
-                top_k=request.top_k,
-                filters=request.filters,
+        retrieval = (
+            self.retriever.retrieve(
+                FacetSearchRequest(
+                    facets=tuple(
+                        f
+                        for p in supported_parts
+                        for f in (
+                            selection_facets(p.text)
+                            or ([p.text] if len(supported_parts) > 1 else [])
+                        )
+                    ),
+                    query=supported_query(supported_parts) if notices else redacted,
+                    top_k=request.top_k,
+                    filters=request.filters,
+                )
             )
+            if supported_parts
+            else DocumentRetrievalResult("", [], 0, redactions.as_dict())
         )
         context_sources: list[dict[str, object]] = []
         source_hits: dict[int, DocumentHit] = {}
@@ -207,7 +207,12 @@ class DocumentAnswerService:
         context_object: dict[str, Any] = {
             "question": retrieval.query,
             "request_parts": [
-                {"part_id": part.part_id, "text": part.text} for part in supported_parts
+                {
+                    "part_id": part.part_id,
+                    "text": part.text,
+                    **({"requirements": f} if (f := requirements(part.text)) else {}),
+                }
+                for part in supported_parts
             ],
             "sources": context_sources,
         }
@@ -256,7 +261,7 @@ class DocumentAnswerService:
             trace.update(context=context_object, omitted_citations=omitted, validation_errors=[])
         base = {
             "status": "insufficient_evidence",
-            "answer": "\n\n".join([DOCUMENT_ABSTENTION, *notices]),
+            "answer": "\n\n".join([DOCUMENT_ABSTENTION, *notices] if supported_parts else notices),
             "sources": [],
             "reason": "no_context",
             "provider": provider,
@@ -270,7 +275,7 @@ class DocumentAnswerService:
             "total_latency_ms": round((time.perf_counter() - started) * 1000, 2),
             "context_sha256": context_sha256,
             "usage": {},
-            "query_pii_redactions": retrieval.query_pii_redactions,
+            "query_pii_redactions": redactions.as_dict(),
         }
         if not context_sources or not supported_parts:
             return DocumentAnswerResponse.model_validate(base)
@@ -320,12 +325,14 @@ class DocumentAnswerService:
                     ]
                     for index in range(len(payload.claims))
                 }
+                checked_claims: dict[str, list[tuple[str, str]]] = {}
                 for index, claim in enumerate(payload.claims):
                     if re.search(r"\[\d+\]", claim.text):
                         rejected.append(index)
                         continue
                     claim_citations: list[int] = []
                     supporting_text: list[str] = []
+                    cited_context = []
                     for evidence in claim.evidence:
                         evidence_source = source_hits.get(evidence.citation)
                         quote = evidence.quote
@@ -350,12 +357,31 @@ class DocumentAnswerService:
                             if part_id in scopes
                         ):
                             break
+                        cited_context.append(
+                            (
+                                f"{evidence_source.source} {evidence_source.title} {evidence_source.section}",
+                                excerpt,
+                            )
+                        )
                         claim_citations.append(evidence.citation)
                         supporting_text.append(quote or "")
                     if len(claim_citations) != len(claim.evidence):
                         rejected.append(index)
                         continue
                     text = " ".join(redact_pii(claim.text)[0].split())
+                    scope_error = next(
+                        (
+                            why
+                            for p in supported_parts
+                            if p.part_id in claim_parts
+                            if (why := grounding_rejection(p.text, text, cited_context))
+                        ),
+                        None,
+                    )
+                    if scope_error:
+                        rejected.append(index)
+                        rejection_reasons[index] = scope_error
+                        continue
                     if unsupported_guarantee(text, "\n".join(supporting_text)):
                         rejected.append(index)
                         rejection_reasons[index] = "unsupported_reliability_guarantee"
@@ -364,10 +390,17 @@ class DocumentAnswerService:
                         rejected.append(index)
                         rejection_reasons[index] = "unsupported_selection_responsibility"
                         continue
+                    rejection = technical_rejection(text, "\n".join(supporting_text))
+                    if rejection:
+                        rejected.append(index)
+                        rejection_reasons[index] = rejection
+                        continue
                     if len(text) < 3:
                         rejected.append(index)
                         continue
                     valid_indices.add(index)
+                    for pid in claim_parts:
+                        checked_claims.setdefault(pid, []).append((text, " ".join(supporting_text)))
                     cited.update(claim_citations)
                     markers = " ".join(f"[{number}]" for number in dict.fromkeys(claim_citations))
                     lines.append(f"{text} {markers}")
@@ -398,6 +431,19 @@ class DocumentAnswerService:
                     notices.append(
                         "Some requested details could not be verified from the supplied evidence."
                     )
+                for p in supported_parts:
+                    if checked_claims.get(p.part_id):
+                        gaps = missing_requirements(
+                            p.text,
+                            checked_claims[p.part_id],
+                            documented_steps(p.text, [s.snippet for s in source_hits.values()]),
+                        )
+                        if gaps:
+                            notices.append(
+                                "I could not verify the following requested information: "
+                                + "; ".join(gaps)
+                                + "."
+                            )
                 for aspect in payload.unanswered_aspects:
                     notices.append(
                         "The retrieved evidence is insufficient for: "

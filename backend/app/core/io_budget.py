@@ -26,6 +26,9 @@ class RunBudget:
         self.deadline = clock() + seconds
         self.attempt_limit, self.token_limit, self.read_limit = attempts, tokens, reads
         self.llm_attempts = self.tokens_reserved = self.reads = 0
+        self.reported_tokens = self.usage_reports = 0
+        self.last_reservation = self.repairs_skipped_budget = 0
+        self.progress_ms = 0.0
         self.cancelled = False
         self._lock = threading.Lock()
 
@@ -46,6 +49,7 @@ class RunBudget:
                     raise BudgetExceeded("llm_budget_exhausted")
                 self.llm_attempts += 1
                 self.tokens_reserved += tokens
+                self.last_reservation = tokens
             else:
                 if self.reads >= self.read_limit:
                     raise BudgetExceeded("read_budget_exhausted")
@@ -55,6 +59,11 @@ class RunBudget:
     def cancel(self) -> None:
         with self._lock:
             self.cancelled = True
+
+    def report_usage(self, tokens: int) -> None:
+        with self._lock:
+            self.reported_tokens += tokens
+            self.usage_reports += 1
 
 
 active_budget: ContextVar[RunBudget | None] = ContextVar("support_run_budget", default=None)

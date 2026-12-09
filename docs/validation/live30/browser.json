@@ -1,0 +1,29 @@
+[
+  {
+    "name": "support.stream.headers",
+    "run_id": "f340205f-99f8-4d82-af19-6092e937eb35",
+    "elapsed_ms": 4151.400000002235
+  },
+  {
+    "name": "support.stream.first-event",
+    "run_id": "f340205f-99f8-4d82-af19-6092e937eb35",
+    "trace_id": "e9aed528-49bb-4379-9916-5264bc73bee3",
+    "elapsed_ms": 4162.900000002235
+  },
+  {
+    "name": "support.stream.first-answer",
+    "run_id": "f340205f-99f8-4d82-af19-6092e937eb35",
+    "trace_id": "e9aed528-49bb-4379-9916-5264bc73bee3",
+    "elapsed_ms": 22304.699999999255
+  },
+  {
+    "name": "support.stream.delivery-ended",
+    "run_id": "f340205f-99f8-4d82-af19-6092e937eb35",
+    "elapsed_ms": 22307.300000000745
+  },
+  {
+    "name": "support.stream.first-answer-paint-opportunity",
+    "run_id": "f340205f-99f8-4d82-af19-6092e937eb35",
+    "elapsed_ms": 22354.5
+  }
+]

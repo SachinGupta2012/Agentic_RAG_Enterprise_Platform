@@ -128,3 +128,12 @@ Phase 5 will record acceptance against existing evidence, preserving frozen data
 original judgments and review history. See [the phase plan](12_QUALITY_AND_PERSISTENCE_PLAN.md).
 
 See [Evaluation Pipeline](11_EVALS_PIPELINE.md) for commands and artifact flow.
+
+## Live application comparison
+
+The separately reviewed 30-question chat run exercises durable streaming and the full
+orchestrator. Its strict outcome counts, timing and quota denominators are independent of
+the earlier document-only and ticket evaluations. The same questions are replayed through
+the conversation endpoint with bounded free-tier admission. Four known cases and four new
+controls have distinct scorecards. [Method and frozen inputs](validation/live30/protocol.md)
+· [Root causes and retrieval comparisons](validation/live30/findings.md)

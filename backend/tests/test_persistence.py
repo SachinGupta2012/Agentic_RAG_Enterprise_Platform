@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import json
 import os
 import sys
 from datetime import timedelta
@@ -335,6 +336,67 @@ async def test_history_replay_feedback_and_immediate_purge(history: Conversation
     async with history.sessions.begin() as session:
         for model in (Conversation, Message, WorkflowRun, Citation, Feedback):
             assert await session.scalar(select(func.count()).select_from(model)) == 0
+
+
+@pytest.mark.integration
+async def test_progress_pair_survives_restart_and_respects_cancellation(
+    history: ConversationService,
+) -> None:
+    import subprocess
+    import sys
+    from uuid import UUID
+
+    from app.services.stream_events import frames, timestamp
+
+    cid = UUID((await history.create())["id"])
+    rid, _, _ = await history.begin(cid, submission("pair"), streaming=True)
+    pair = tuple(
+        {"kind": kind, "data": {"node": "triage"}, "at": timestamp()}
+        for kind in ("workflow.started", "workflow.completed")
+    )
+    # Exit a separate worker without shutdown/finish. No in-process event queue
+    # is available to the recovering service.
+    worker = """
+import asyncio, json, os, sys
+from uuid import UUID
+from app.core.config import get_settings
+from app.db.session import create_database
+from app.services.conversations import ConversationService
+async def main():
+    settings=get_settings()
+    _, sessions=create_database(settings)
+    service=ConversationService(sessions,settings)
+    await service.stream_run(UUID(sys.argv[1]), UUID(sys.argv[2]), "workflow.completed", progress_pair=tuple(json.loads(sys.argv[3])))
+    os._exit(0)
+with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+    runner.run(main())
+"""
+    await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-c", worker, str(cid), str(rid), json.dumps(pair)],
+        check=True,
+        timeout=90,
+    )
+    reopened = ConversationService(history.sessions, history.settings)
+    row = await reopened.stream_run(cid, rid)
+    prior = frames(rid, cid, row.stream, row.status, row.result, row.finished_at)
+    assert [f["type"] for f in prior] == ["run.accepted", "workflow.started", "workflow.completed"]
+    async with history.sessions.begin() as session:
+        await session.execute(
+            update(WorkflowRun)
+            .where(WorkflowRun.id == rid)
+            .values(lease_expires_at=now() - timedelta(seconds=1))
+        )
+    await reopened.maintenance()
+    row = await reopened.stream_run(cid, rid)
+    replay = frames(rid, cid, row.stream, row.status, row.result, row.finished_at)
+    assert replay[:-1] == prior and replay[-1]["type"] == "run.interrupted"
+    assert not row.result
+    second, _, _ = await history.begin(cid, submission("pair-cancel"), streaming=True)
+    await history.stream_run(cid, second, "cancellation.requested")
+    row = await history.stream_run(cid, second, "workflow.completed", progress_pair=pair)
+    assert row.status == "interrupted"
+    assert not any(e["kind"].startswith("workflow.") for e in row.stream["events"])
 
 
 @pytest.mark.integration

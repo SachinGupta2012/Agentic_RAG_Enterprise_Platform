@@ -85,6 +85,7 @@ class DocumentSettings(BaseSettings):
     candidate_k: int = Field(default=20, ge=5, le=50)
     answer_chunk_chars: int = Field(default=2400, ge=600, le=8000)
     answer_passage_chars: int = Field(default=500, ge=100, le=600)
+    procedure_candidate_depth: int = Field(default=10, ge=3, le=10)
     top_k: int = Field(default=5, ge=1, le=10)
     mmr_lambda: float = Field(default=0.7, ge=0, le=1)
     max_file_bytes: int = Field(default=25 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)

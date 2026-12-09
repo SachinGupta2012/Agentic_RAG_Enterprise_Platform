@@ -1,0 +1,190 @@
+"""Development controls, independent of the live acceptance questions."""
+
+import json
+
+from app.agents.graph import document_window
+from app.agents.source_router import classify_retrieval_target
+from app.core.config import DocumentSettings
+from app.documents.reranking import RankedCandidate
+from app.documents.retrieval import DocumentRetriever, FacetSearchRequest
+from app.generation.grounding import grounding_rejection, technical_rejection
+from app.generation.requirements import documented_steps, missing_requirements, requirements
+from app.generation.schemas import GenerationRequestPart
+from app.generation.service import ResponseService
+
+from .test_documents import candidate
+from .test_generation import SOURCE, FakeChat, settings
+from .test_orchestration import run
+
+
+def test_scope_distinguishes_modifiers_aliases_and_named_examples():
+    assert (
+        grounding_rejection(
+            "How do pool workers differ from controller-managed service instances?",
+            "Workers poll the queue.",
+            [("Worker guide", "Workers poll the queue.")],
+        )
+        is None
+    )
+    name = "How do I configure the Beacon service?"
+    assert (
+        grounding_rejection(
+            name,
+            "Configure Meridian using the local profile.",
+            [
+                (
+                    "Meridian handbook",
+                    "Meridian (also known as Beacon). Configure Meridian using the local profile.",
+                )
+            ],
+        )
+        is None
+    )
+    assert grounding_rejection(
+        name,
+        "Configure Meridian using the local profile.",
+        [("Meridian handbook", "Configure Meridian using the local profile.")],
+    )
+    assert grounding_rejection(
+        "Clean up the jade example", "Remove files.", [("Amber tutorial", "Remove files.")]
+    )
+
+
+def test_quantity_dimensions_and_complete_commands():
+    assert (
+        technical_rejection("Run `orbitctl inspect`.", "orbitctl inspect <stream>")
+        == "missing_command_operand"
+    )
+    assert (
+        technical_rejection("Run `kubectl logs`.", "kubectl logs pod/worker")
+        == "missing_command_operand"
+    )
+    assert (
+        technical_rejection("Run `databricks jobs get`.", "databricks jobs get 420")
+        == "missing_command_operand"
+    )
+    assert (
+        technical_rejection("Run `kubectl logs amber`.", "kubectl logs amberjack")
+        == "unsupported_command"
+    )
+    assert (
+        technical_rejection("Run `kubectl logs -l team=blue`.", "kubectl logs -l team=blue") is None
+    )
+    assert (
+        grounding_rejection(
+            "Compare the counters",
+            "Maple retains 8 samples while Birch retains 3 samples.",
+            [("guide", "Maple retains 3 samples. Birch retains 8 samples.")],
+        )
+        == "unsupported_claim_clause"
+    )
+    evidence = "Set CPU to 275m and wait for 2 seconds."
+    assert technical_rejection("Set CPU to 0.275 cores and wait for 2000 ms.", evidence) is None
+    assert technical_rejection("Set CPU to 275 millicores.", evidence) is None
+    assert technical_rejection("Set CPU to 275 cores.", evidence)
+    assert technical_rejection("Wait for 275 milliseconds.", evidence)
+    assert (
+        technical_rejection(
+            "Run `kubectl wait --for=condition=ready`.",
+            "kubectl wait --for=condition=ready pod/alpha",
+        )
+        == "missing_command_operand"
+    )
+    assert (
+        technical_rejection(
+            "Run `kubectl wait --for=condition=ready pod/alpha`.",
+            "kubectl wait --for=condition=ready pod/alpha",
+        )
+        is None
+    )
+    assert (
+        technical_rejection(
+            "The command displays labels and balances.",
+            "The command displays labels and annotations.",
+        )
+        == "unsupported_output_field"
+    )
+
+
+async def test_incomplete_comparison_cannot_be_delivered_as_complete():
+    r, _, _, _ = await run(
+        query="Compare browser cache settings versus server-side timeout settings"
+    )
+    assert r.outcome == "answered" and r.counters["partial_parts"] == 1
+    assert (
+        "server-side timeout settings" in r.response.answer
+        and "could not verify" in r.response.answer
+    )
+
+
+def test_numbered_steps_and_explicit_fields_are_independent():
+    passage = "Calibrate the sensor. Step 1: Inspect the winding. Step 2: Reset the dial."
+    q = "How do I calibrate the sensor?"
+    steps = documented_steps(q, [passage])
+    assert steps == ["Inspect the winding", "Reset the dial"]
+    assert missing_requirements(q, [("Inspect the winding.", "Inspect the winding.")], steps) == [
+        "Reset the dial"
+    ]
+    assert len(requirements("How do I check a turbine's speed, vibration and temperature?")) == 3
+    assert len(requirements("How do I locate the spool and follow the worker output?")) == 2
+    assert missing_requirements(
+        "Compare Maple and Birch", [("Maple and Birch.", "Maple and Birch.")]
+    ) == ["Maple", "Birch"]
+    assert (
+        classify_retrieval_target("How can I verify that rotation reacts to demand?") == "document"
+    )
+    assert classify_retrieval_target("How can I verify my ticket status?") == "ticket"
+
+
+def test_ranking_and_excerpt_protect_each_requirement():
+    import dataclasses
+
+    rows = [
+        dataclasses.replace(candidate(str(i)), section=s, text=t)
+        for i, (s, t) in enumerate(
+            [
+                ("Pressure", "Pressure recordings are taken hourly."),
+                ("Pressure confirmation", "Record pressure again."),
+                ("Optics", "Calibrate optics using the lens."),
+            ]
+        )
+    ]
+
+    class Store:
+        def search_candidates(self, *args, **kwargs):
+            return rows
+
+    class Rank:
+        def rerank(self, query, candidates, *, top_n):
+            return [RankedCandidate(r, 1.0) for r in rows if r in candidates][:top_n]
+
+    ret = DocumentRetriever(Store(), Rank(), DocumentSettings(_env_file=None))
+    result = ret.retrieve(
+        FacetSearchRequest(
+            query="Compare pressure and optics", facets=("pressure", "optics"), top_k=2
+        )
+    )
+    assert {r.candidate.section for r in result.ranked} == {"Pressure", "Optics"}
+    text = "Read the manual. " * 30 + "Calibrate the optical lens with the reference prism."
+    assert "prism" in document_window(
+        text, "read the manual", 100, ["optical lens reference prism"]
+    )
+
+
+def test_abstaining_model_recovers_only_exact_documented_definition():
+    q = "Compare Drift and Flux"
+    chat = FakeChat(
+        json.dumps(
+            {"status": "insufficient_evidence", "claims": [], "unanswered_request_part_ids": ["P1"]}
+        )
+    )
+    service = ResponseService(settings(), {"groq": chat})
+    part = GenerationRequestPart(part_id="P1", text=q)
+    s = SOURCE.model_copy(
+        update={"ticket_id": "DOC:synthetic", "resolution": "Drift measures oscillation frequency."}
+    )
+    r = service.generate_for_parts(q, [part], [s])
+    assert r.response.answer.startswith(
+        "Drift measures oscillation frequency."
+    ) and r.missing_facets == {"P1": ["Flux"]}
+    assert chat.calls == 1

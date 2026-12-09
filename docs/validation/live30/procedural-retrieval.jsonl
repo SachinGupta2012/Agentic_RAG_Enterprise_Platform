@@ -1,0 +1,24 @@
+{"case": 10, "variant": "dense", "error": null, "probes": ["kubectl get jobs", "kubectl describe job", "kubectl logs"], "ranks": [[4], [2], [9]], "ms": 1260.14}
+{"case": 10, "variant": "sparse", "error": null, "probes": ["kubectl get jobs", "kubectl describe job", "kubectl logs"], "ranks": [[2, 7, 8], [], [2, 3, 4, 7, 9]], "ms": 238.63}
+{"case": 10, "variant": "hybrid_rrf", "error": null, "probes": ["kubectl get jobs", "kubectl describe job", "kubectl logs"], "ranks": [[3, 8], [7], [4, 8, 10]], "ms": 255.09}
+{"case": 10, "variant": "hybrid_rrf_mmr", "error": null, "probes": ["kubectl get jobs", "kubectl describe job", "kubectl logs"], "ranks": [[7, 8], [3], [5, 7, 10]], "ms": 339.48}
+{"case": 10, "variant": "hybrid_rrf_jina", "error": null, "probes": ["kubectl get jobs", "kubectl describe job", "kubectl logs"], "ranks": [[1, 2], [9], [2, 3, 5]], "ms": 2329.16}
+{"case": 10, "variant": "hybrid_rrf_mmr_jina", "error": null, "probes": ["kubectl get jobs", "kubectl describe job", "kubectl logs"], "ranks": [[1, 2], [9], [2, 3, 5]], "ms": 1680.07}
+{"case": 11, "variant": "dense", "error": null, "probes": ["databricks jobs get\\s+<job-id>"], "ranks": [[6]], "ms": 253.34}
+{"case": 11, "variant": "sparse", "error": null, "probes": ["databricks jobs get\\s+<job-id>"], "ranks": [[]], "ms": 240.9}
+{"case": 11, "variant": "hybrid_rrf", "error": null, "probes": ["databricks jobs get\\s+<job-id>"], "ranks": [[10]], "ms": 488.51}
+{"case": 11, "variant": "hybrid_rrf_mmr", "error": null, "probes": ["databricks jobs get\\s+<job-id>"], "ranks": [[10]], "ms": 631.57}
+{"case": 11, "variant": "hybrid_rrf_jina", "error": null, "probes": ["databricks jobs get\\s+<job-id>"], "ranks": [[7]], "ms": 2561.75}
+{"case": 11, "variant": "hybrid_rrf_mmr_jina", "error": null, "probes": ["databricks jobs get\\s+<job-id>"], "ranks": [[7]], "ms": 2264.67}
+{"case": 13, "variant": "dense", "error": null, "probes": ["rpush", "q\\.lease", "parallelism"], "ranks": [[4], [4], [2, 6, 8, 9, 10]], "ms": 254.86}
+{"case": 13, "variant": "sparse", "error": null, "probes": ["rpush", "q\\.lease", "parallelism"], "ranks": [[2], [2], [3, 5, 10]], "ms": 239.15}
+{"case": 13, "variant": "hybrid_rrf", "error": null, "probes": ["rpush", "q\\.lease", "parallelism"], "ranks": [[2], [2], [3, 4, 5, 6, 7, 10]], "ms": 252.26}
+{"case": 13, "variant": "hybrid_rrf_mmr", "error": null, "probes": ["rpush", "q\\.lease", "parallelism"], "ranks": [[3], [3], [2, 4, 5, 6, 7, 10]], "ms": 401.31}
+{"case": 13, "variant": "hybrid_rrf_jina", "error": null, "probes": ["rpush", "q\\.lease", "parallelism"], "ranks": [[2], [2], [3, 4, 5, 6, 7, 9]], "ms": 1897.67}
+{"case": 13, "variant": "hybrid_rrf_mmr_jina", "error": null, "probes": ["rpush", "q\\.lease", "parallelism"], "ranks": [[2], [2], [3, 4, 5, 6, 7, 9]], "ms": 1963.98}
+{"case": 16, "variant": "dense", "error": null, "probes": ["Horizontal Pod Autoscaler", "Vertical Pod Autoscaler", "kubectl top"], "ranks": [[], [], []], "ms": 243.52}
+{"case": 16, "variant": "sparse", "error": null, "probes": ["Horizontal Pod Autoscaler", "Vertical Pod Autoscaler", "kubectl top"], "ranks": [[1], [1, 5], [1]], "ms": 242.12}
+{"case": 16, "variant": "hybrid_rrf", "error": null, "probes": ["Horizontal Pod Autoscaler", "Vertical Pod Autoscaler", "kubectl top"], "ranks": [[3], [3, 4, 6, 10], [3, 8]], "ms": 253.91}
+{"case": 16, "variant": "hybrid_rrf_mmr", "error": null, "probes": ["Horizontal Pod Autoscaler", "Vertical Pod Autoscaler", "kubectl top"], "ranks": [[3], [3, 4, 8, 9], [3, 7]], "ms": 412.01}
+{"case": 16, "variant": "hybrid_rrf_jina", "error": null, "probes": ["Horizontal Pod Autoscaler", "Vertical Pod Autoscaler", "kubectl top"], "ranks": [[4], [4, 10], [4]], "ms": 4216.09}
+{"case": 16, "variant": "hybrid_rrf_mmr_jina", "error": null, "probes": ["Horizontal Pod Autoscaler", "Vertical Pod Autoscaler", "kubectl top"], "ranks": [[4], [4, 10], [4]], "ms": 1787.97}

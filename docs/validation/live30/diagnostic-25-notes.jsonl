@@ -1,0 +1,5 @@
+{"id":1,"run":"b9060778-e5bf-4d8f-b884-9639d6f11f35","grade":"correct","assessment":"The cited API-server passage explicitly names the REST interface, control plane and datastore."}
+{"id":2,"run":"1927b738-b686-4288-bf29-8a20a5afe930","grade":"partial","assessment":"The citations establish persisted cluster state and storage of a request. The details about full request objects, resource definitions and configuration data exceed the cited wording."}
+{"id":3,"run":"c36e0e22-5358-4a81-845a-f2392e9444ac","grade":"correct","assessment":"The attached controller-manager passage supports the core control loops, API-server monitoring and desired-state responsibilities."}
+{"id":4,"run":"c2359114-e9b8-4caf-bf4e-0233574b3c1d","grade":"partial","assessment":"The distinction between modes is correct. The cited S4 excerpt stops before the environment variable and data-slice example. Both appear farther down the delivered source but are absent from the attached excerpt."}
+{"id":5,"run":"a69defd0-8911-4e0c-89e9-3d2d48771b84","grade":"correct","assessment":"The HPA excerpt directly describes metrics, threshold comparison and both directions of replica adjustment."}

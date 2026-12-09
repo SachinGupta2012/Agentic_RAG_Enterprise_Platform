@@ -1,0 +1,307 @@
+{
+  "baseline": {
+    "n": 30,
+    "quality": {
+      "correct": 9,
+      "incorrect_abstention": 8,
+      "incorrect": 2,
+      "unavailable": 7,
+      "partial": 4
+    },
+    "outcome": {
+      "answered": 13,
+      "escalated": 10,
+      "unavailable": 7
+    },
+    "reason": {
+      "qa_passed": 13,
+      "unverified_evidence": 9,
+      "provider_unavailable": 1,
+      "provider_quota": 6,
+      "model_abstained": 1
+    },
+    "workflow_ms": {
+      "n": 30,
+      "mean": 29941.57,
+      "median": 31864.5,
+      "p95": 36372,
+      "max": 38006
+    },
+    "entered_investigation": 25,
+    "retrievals": 54,
+    "llm_http_attempts": 49,
+    "reserved_tokens": {
+      "n": 30,
+      "mean": 5323.4,
+      "median": 6288.5,
+      "p95": 7206,
+      "max": 7461
+    },
+    "workflow_minus_displayed_nodes_ms": {
+      "n": 30,
+      "mean": 12123.3,
+      "median": 12579.93,
+      "p95": 14806.48,
+      "max": 15566.94
+    },
+    "usage_from_resolution_events": {
+      "reports": 38,
+      "reported_tokens": 49260
+    }
+  },
+  "candidate": {
+    "n": 30,
+    "quality": {
+      "correct": 15,
+      "partial": 8,
+      "unavailable": 4,
+      "incorrect_abstention": 1,
+      "incorrect": 2
+    },
+    "outcome": {
+      "answered": 22,
+      "unavailable": 4,
+      "escalated": 4
+    },
+    "reason": {
+      "qa_passed": 22,
+      "provider_quota": 4,
+      "model_abstained": 3,
+      "unverified_evidence": 1
+    },
+    "workflow_ms": {
+      "n": 30,
+      "mean": 17200.25,
+      "median": 16432.38,
+      "p95": 28932.18,
+      "max": 36723.88
+    },
+    "entered_investigation": 7,
+    "retrievals": 32,
+    "llm_http_attempts": 33,
+    "reserved_tokens": {
+      "n": 30,
+      "mean": 4377.73,
+      "median": 4544.5,
+      "p95": 7498,
+      "max": 7760
+    },
+    "workflow_minus_displayed_nodes_ms": {
+      "n": 30,
+      "mean": 5978.83,
+      "median": 5166.37,
+      "p95": 8581.05,
+      "max": 18270.3
+    },
+    "usage_from_resolution_events": {
+      "reports": 29,
+      "reported_tokens": 62462
+    },
+    "provider_usage": {
+      "usage_reports": 33,
+      "reported_tokens": 69408
+    },
+    "http_sse_ms": {
+      "headers_ms": {
+        "n": 30,
+        "mean": 2428.47,
+        "median": 2222.0,
+        "p95": 3183,
+        "max": 6294
+      },
+      "first_event_ms": {
+        "n": 30,
+        "mean": 2428.63,
+        "median": 2222.0,
+        "p95": 3183,
+        "max": 6294
+      },
+      "first_workflow_event_ms": {
+        "n": 30,
+        "mean": 4637.6,
+        "median": 4261.5,
+        "p95": 5855,
+        "max": 10764
+      },
+      "first_answer_ms": {
+        "n": 22,
+        "mean": 24349,
+        "median": 22666.5,
+        "p95": 33064,
+        "max": 46365
+      },
+      "delivery_ms": {
+        "n": 30,
+        "mean": 24171.73,
+        "median": 22496.0,
+        "p95": 37540,
+        "max": 46365
+      }
+    },
+    "durable_progress_ms_per_run": {
+      "n": 30,
+      "mean": 11894.47,
+      "median": 10665.0,
+      "p95": 19150,
+      "max": 30378
+    },
+    "spans_ms_per_call": {
+      "generation.http_attempt": {
+        "n": 33,
+        "mean": 1465.55,
+        "median": 1223.71,
+        "p95": 2831.56,
+        "max": 3699.44
+      },
+      "http.request": {
+        "n": 60,
+        "mean": 13151.57,
+        "median": 11034.0,
+        "p95": 29200.79,
+        "max": 46361.62
+      },
+      "persistence.begin": {
+        "n": 30,
+        "mean": 2402.77,
+        "median": 2206.86,
+        "p95": 3178.51,
+        "max": 6271.82
+      },
+      "persistence.finish": {
+        "n": 30,
+        "mean": 2779.76,
+        "median": 2470.57,
+        "p95": 5689.97,
+        "max": 5810.91
+      },
+      "persistence.progress": {
+        "n": 256,
+        "mean": 1393.63,
+        "median": 1230.2,
+        "p95": 2275.9,
+        "max": 4907.78
+      },
+      "retrieval.document": {
+        "n": 30,
+        "mean": 3045.16,
+        "median": 2717.11,
+        "p95": 4977.39,
+        "max": 11550.37
+      },
+      "retrieval.document_candidates": {
+        "n": 30,
+        "mean": 863.72,
+        "median": 779.72,
+        "p95": 1043.99,
+        "max": 1173.53
+      },
+      "retrieval.rerank": {
+        "n": 30,
+        "mean": 1841.37,
+        "median": 1549.08,
+        "p95": 3383.6,
+        "max": 10710.79
+      },
+      "retrieval.ticket": {
+        "n": 4,
+        "mean": 840.38,
+        "median": 756.14,
+        "p95": 1102.48,
+        "max": 1102.48
+      },
+      "workflow.investigation": {
+        "n": 7,
+        "mean": 2593.83,
+        "median": 2460.75,
+        "p95": 3186.43,
+        "max": 3186.43
+      },
+      "workflow.qa": {
+        "n": 22,
+        "mean": 3009.56,
+        "median": 2470.17,
+        "p95": 4037.8,
+        "max": 8389.41
+      },
+      "workflow.resolution": {
+        "n": 37,
+        "mean": 4436.63,
+        "median": 4159.04,
+        "p95": 6559.58,
+        "max": 6981.32
+      },
+      "workflow.retrieval": {
+        "n": 32,
+        "mean": 5637.17,
+        "median": 5200.7,
+        "p95": 7738.03,
+        "max": 13882.26
+      },
+      "workflow.run": {
+        "n": 30,
+        "mean": 17201.86,
+        "median": 16438.62,
+        "p95": 28945.31,
+        "max": 36724.17
+      },
+      "workflow.triage": {
+        "n": 30,
+        "mean": 2888.57,
+        "median": 2465.45,
+        "p95": 6598.38,
+        "max": 6837.02
+      },
+      "workflow.worker": {
+        "n": 30,
+        "mean": 19982.33,
+        "median": 18980.4,
+        "p95": 32073.14,
+        "max": 42414.14
+      }
+    },
+    "rerank_cache": {
+      "hit": {
+        "n": 2,
+        "mean": 265.07,
+        "median": 265.07,
+        "p95": 449.51,
+        "max": 449.51
+      },
+      "miss": {
+        "n": 28,
+        "mean": 1953.97,
+        "median": 1568.14,
+        "p95": 3383.6,
+        "max": 10710.79
+      }
+    },
+    "attempted_contexts": {
+      "count": 37,
+      "serialized_chars": {
+        "n": 37,
+        "mean": 5307.97,
+        "median": 6592,
+        "p95": 7896,
+        "max": 7995
+      },
+      "source_count": {
+        "n": 37,
+        "mean": 6.49,
+        "median": 6,
+        "p95": 10,
+        "max": 11
+      },
+      "exact_duplicate_excerpts_within_context": 0,
+      "same_context_attempts_after_first": 5
+    }
+  },
+  "known_controls": {
+    "incorrect_abstention": 1,
+    "unavailable": 3
+  },
+  "unseen_controls": {
+    "correct": 1,
+    "incorrect": 2,
+    "unavailable": 1
+  }
+}

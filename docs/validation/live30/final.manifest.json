@@ -1,0 +1,7 @@
+{
+  "runtime_sha256": "e67a01bb260be162ebf92f31244a4bdbea366e06389d51272484b633a27200e1",
+  "model": "openai/gpt-oss-120b",
+  "context_chars": 8000,
+  "tpm": 6000,
+  "max_output_tokens": 1536
+}

@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useQueryClient, useInfiniteQuery } from "@tanstack/react-query";
 import { Activity, Layers3, ArrowUp, LoaderCircle, Square } from "lucide-react";
 import { Answer, CopyButton } from "./Answer";
+import { answerText } from "./outcome";
 import {
   base,
   request,
@@ -137,6 +138,9 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
       );
       if (!r.ok || !r.body) throw Error(await reason(r));
       const run = r.headers.get("X-Run-ID") || known;
+      performance.mark("support.stream.headers", {
+        detail: { run_id: run, elapsed_ms: performance.now() - start },
+      });
       observedRun = run;
       setRid(run);
       for await (const f of readFrames(r.body, cursor.current)) {
@@ -157,6 +161,12 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
         if (f.type === "answer.delta") {
           if (firstText === undefined) {
             firstText = performance.now() - start;
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              if (generation.current === attempt)
+                performance.mark("support.stream.first-answer-paint-opportunity", {
+                  detail: { run_id: run, elapsed_ms: performance.now() - start },
+                });
+            }));
             performance.mark("support.stream.first-answer", {
               detail: {
                 run_id: run,
@@ -349,7 +359,9 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
                     m.status,
                   ) && (
                     <>
-                      <small>{m.status}</small>
+                      <small>{m.status === "cancelled" ? "Request cancelled." :
+                        m.status === "interrupted" ? "Execution was interrupted before the answer was saved." :
+                        "The request failed before an answer was saved."}</small>
                       <Button
                         variant="ghost"
                         disabled={busy}
@@ -362,14 +374,17 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
                 </>
               ) : (
                 <>
-                  <Answer
-                    text={m.content}
+                    {!!m.result?.result.counters?.answered_parts && !!(m.result.result.counters.unanswered_parts || m.result.result.counters.partial_parts) && (
+                      <small>Partial answer</small>
+                    )}
+                    <Answer
+                      text={answerText(m)}
                     sources={m.result?.result.response?.sources || []}
                     open={open}
                   />
                   <footer className="answer-footer">
                     <div className="actions">
-                      <CopyButton text={m.content} label="Copy answer" />
+                        <CopyButton text={answerText(m)} label="Copy answer" />
                       <Feedback m={m} path={path} />
                       {messages.some(
                         (u) => u.role === "user" && u.run_id === m.run_id,

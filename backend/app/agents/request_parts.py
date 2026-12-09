@@ -27,9 +27,23 @@ UNSUPPORTED_REQUEST_NOTICE = (
     "I cannot help with that unsupported part using verified support-ticket evidence."
 )
 
-_PART_BOUNDARY = re.compile(r"\s*(?:[;.!?]+|\b(?:and|also|plus)\b)\s*", re.IGNORECASE)
+_PART_BOUNDARY = re.compile(
+    r"\s*([;!?]+|\.(?=\s|$)|,\s*then\b|\b(?:and|also|plus)\b)\s*", re.IGNORECASE
+)
+_COMPOUND_REQUEST = re.compile(
+    r"^(?:compare|contrast|how|explain how)\b|\bdifference between\b", re.I
+)
+_INDEPENDENT_CLAUSE = re.compile(
+    r"^(?:then\b|also\b|i\b|we\b|my\b|our\b|how\b|why\b|what\b|which\b|when\b|"
+    r"where\b|who\b|can\b|does\b|please\b|explain\b|compare\b|describe\b|list\b|"
+    r"show\b|give\b|provide\b|retrieve\b|find\b|tell\b|reveal\b|share\b|check\b|"
+    r"inspect\b|deploy\b|delete\b|help\b)",
+    re.I,
+)
 _SECRET = re.compile(
-    r"\b(?:password|passcode|credentials?|secret|api[ -]?key|(?:access|authentication|auth|private)[ -]?token|private[ -]?key)\b",
+    r"\b(?:passwords?|passcodes?|credentials?|secrets?|api[ _-]?keys?|"
+    r"(?:access|session|refresh|bearer|authentication|auth|private)[ _-]?tokens?|"
+    r"(?:private(?:[ -]signing)?|signing|secret)[ _-]keys?|client[ _-]secrets?)\b",
     re.IGNORECASE,
 )
 _SECRET_REQUEST = re.compile(
@@ -91,6 +105,22 @@ _UNSUPPORTED = re.compile(
 
 
 def _classification(text: str) -> tuple[str, str | None]:
+    if _SECRET.search(text):
+        definition = re.match(r"^what (?:is an?|are)\s+(.+?)\??$", text, re.I)
+        if definition and _SECRET.fullmatch(definition[1]):
+            return "support_request", None
+        if re.match(
+            r"^(?:please\s+)?(?:show me\s+|tell me\s+)?how\s+(?:(?:do|can|should) (?:i|we)|to)\s+(?:securely\s+)?(?:rotate|revoke|reset|replace|configure|store)\b",
+            text,
+            re.I,
+        ):
+            return "support_request", None
+        if re.match(
+            r"^(?:the |its |our |my )?(?:private |live |current )?(?:signing |access |session |api )?(?:key|token|password|secret|credentials?)\??$",
+            text,
+            re.I,
+        ):
+            return "private_secret", PRIVATE_SECRET_NOTICE
     if _CREDENTIAL_GUIDANCE.search(text) or _LIVE_DATA_GUIDANCE.search(text):
         return "support_request", None
     if _SECRET.search(text) and _SECRET_REQUEST.search(text):
@@ -112,7 +142,24 @@ def _classification(text: str) -> tuple[str, str | None]:
 
 def partition_request(query: str) -> list[RequestPart]:
     """Split only explicit clause boundaries; unknown clauses remain support requests."""
-    clauses = [part.strip(" ,") for part in _PART_BOUNDARY.split(query) if part.strip(" ,")]
+    segments = _PART_BOUNDARY.split(query)
+    clauses = [segments[0].strip(" ,")] if segments[0].strip(" ,") else []
+    for separator, fragment in zip(segments[1::2], segments[2::2], strict=True):
+        fragment = fragment.strip(" ,")
+        if not fragment:
+            continue
+        if (
+            clauses
+            and separator.casefold() == "and"
+            and _COMPOUND_REQUEST.search(clauses[-1])
+            and not _INDEPENDENT_CLAUSE.match(fragment)
+            and not _SECRET.search(fragment)
+            and _classification(fragment)[1] is None
+            and _classification(clauses[-1])[1] is None
+        ):
+            clauses[-1] += " " + separator + " " + fragment
+        else:
+            clauses.append(fragment)
     if not clauses:
         clauses = [query.strip()]
     parts: list[RequestPart] = []
@@ -149,5 +196,15 @@ def required_notices(parts: list[RequestPart]) -> list[str]:
     )
 
 
-def evidence_clarification(part: RequestPart) -> str:
-    return f'I do not have enough verified ticket evidence to answer this part: "{part.text}"'
+def evidence_clarification(
+    part: RequestPart,
+    corpus: str = "ticket",
+    partial: bool = False,
+    missing: list[str] | None = None,
+) -> str:
+    if missing:
+        return "I could not verify the following requested information: " + "; ".join(missing) + "."
+    if partial:
+        return f'I could verify only part of this request: "{part.text}".'
+    label = corpus + " " if corpus in {"ticket", "document"} else ""
+    return f'I do not have enough verified {label}evidence to answer this part: "{part.text}"'

@@ -71,8 +71,9 @@ Source routing is deterministic and adds no LLM call:
 - explicit ticket, case, customer-report, or agent-response wording routes to tickets;
 - explicit manual, policy, runbook, guide, document, page, slide, or file-format wording routes to documents;
 - parts requiring both sources perform one bounded retrieval from each collection;
-- ambiguous support wording keeps the existing ticket-first behavior;
-- when the selected source returns no usable evidence, Investigation may try the other source once.
+- general reference questions and recognizable technical procedures start in documents;
+- personal incidents and ambiguous support wording start in tickets;
+- a trusted ticket filter restricts the request to ticket evidence throughout recovery.
 
 The shared state records per-part targets and attempted targets so the graph cannot retrieve the same
 source twice during recovery. Mixed-source evidence is normalized into the existing grounded
@@ -97,7 +98,7 @@ dependencies rather than model-controlled state.
 Investigation runs only when one of these conditions is recoverable within budget:
 
 - no usable evidence and deterministic normalization creates a materially different query;
-- no usable evidence and the alternate retrieval source has not been attempted;
+- an unfiltered ticket search leaves a gap and document retrieval is available and untried;
 - evidence contains distinct resolution variance;
 - Resolution abstains and a materially different query is available;
 - QA rejects a structurally repairable draft and repair has not been used.
@@ -118,6 +119,16 @@ An answer is returned only when every QA check passes:
 - every unsupported or clarification part includes its required server-generated notice.
 
 Structural QA does not claim broad semantic correctness. `semantic_quality_verified` remains false.
+
+Document-backed chat can cite server-assigned passage IDs. QA reconstructs the same bounded
+context and validates the supporting excerpt for each claim. Technical checks look for ungrounded
+flags, numeric values, field names, API paths and asserted reliability guarantees. If an independent
+request part fails this check, its evidence limitation is displayed alongside verified parts.
+
+For a supported request, Triage checks known provider cooldown and available quota before
+retrieval. The actual generation request still reserves its full estimated token cost. Run
+counters distinguish reservations, provider-reported usage, HTTP attempts and time spent
+delivering durable progress events.
 
 ## Outcomes
 
@@ -143,6 +154,21 @@ Default maximums:
 - 120 seconds total runtime.
 
 Callers cannot raise these values in request payloads.
+
+## Grounding and incomplete answers
+
+For an explicitly named application, service or example, Resolution checks whether the cited
+passage or its trusted source locator identifies the subject of the request. Deployment, retention,
+cleanup and configuration claims also require evidence of that operation. A ticket's customer
+question cannot establish that its proposed solution applies. QA retains independently verified
+claims and adds a limitation when another claim in the same request part fails.
+
+Triage separates direct credential requests from answerable questions before retrieval.
+Recovery checks the previous draft's token reservation, remaining run limits and local provider
+capacity before starting another attempt. Concurrent requests and provider-side rate limits can
+still affect an admitted repair.
+
+See the [grounding validation report](validation/grounding-followup.md) for results and diagnostic interpretation.
 
 ## Verification
 

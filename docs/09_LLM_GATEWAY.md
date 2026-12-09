@@ -65,7 +65,11 @@ a known ticket or document source. The service rejects:
 - malformed or truncated structured output;
 - unsupported provider-reported content.
 
-The server, not the model, formats citations and appends required policy/evidence notices.
+In document-backed orchestrated chat, compatible structured generation adapters return
+server-assigned passage IDs for each claim. The server resolves each ID to the exact
+excerpt it supplied. It checks technical literals against the excerpts attached to that claim,
+formats citations, and appends policy or missing-evidence notices. Ticket-only chat retains
+the quotation contract. Neither contract proves general semantic entailment.
 
 The document answer endpoint applies the same principle to chunk evidence. The provider returns
 claims and exact quotes; the server verifies those quotes against retrieved text, assigns `[1]`,
@@ -77,7 +81,9 @@ response rather than an unsupported answer.
 
 ### Retries
 
-- Admission and quota checks happen before I/O.
+- Orchestrated supported requests check known cooldown and minimum available capacity before
+  retrieval. The exact prompt reservation occurs after evidence selection, before generation
+  HTTP I/O. Durable chat reservation precedes both checks.
 - Upstream 429 responses establish a cooldown.
 - A single bounded retry may occur for safe HTTP 5xx failures.
 - Timeouts are not automatically resent because remote completion may have occurred.

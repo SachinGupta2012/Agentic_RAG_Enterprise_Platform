@@ -12,6 +12,8 @@ from app.documents.models import DocumentCandidate
 from app.documents.reranking import RankedCandidate, mmr_select
 from app.documents.schemas import DocumentHit, DocumentSearchRequest, DocumentSearchResponse
 from app.documents.store import QdrantDocumentStore
+from app.generation.coverage import coverage_probes, observe_coverage
+from app.generation.requirements import documented_steps, representatives
 from app.observability import fields, span
 from app.retrieval.pii import redact_pii
 
@@ -37,6 +39,12 @@ def _snippet(text: str, limit: int = 900) -> str:
     return normalized[:limit].rsplit(" ", 1)[0].rstrip(" ,.;:-") + "..."
 
 
+class FacetSearchRequest(DocumentSearchRequest):
+    """Internal query; the public search endpoint continues to use DocumentSearchRequest."""
+
+    facets: tuple[str, ...]
+
+
 class DocumentRetriever:
     def __init__(
         self,
@@ -53,20 +61,50 @@ class DocumentRetriever:
         started = time.perf_counter()
         query, redactions = redact_pii(request.query)
         candidate_k = max(self.settings.candidate_k, request.top_k * 3)
-        retrieved = self.store.search_candidates(
-            query,
-            candidate_k=candidate_k,
-            filters=request.filters,
-        )
+        with span("retrieval.document_candidates"):
+            retrieved = self.store.search_candidates(
+                query,
+                candidate_k=candidate_k,
+                filters=request.filters,
+            )
         diversified = mmr_select(
             retrieved,
             limit=min(len(retrieved), max(request.top_k * 3, request.top_k)),
             relevance_weight=self.settings.mmr_lambda,
         )
+        facets = (
+            (*request.facets, *documented_steps(query, [c.text for c in retrieved]))
+            if isinstance(request, FacetSearchRequest)
+            else ()
+        )
+        if coverage_probes.get():
+            for item in retrieved:
+                observe_coverage("fused", item.text)
+        if facets:
+            evidence = [f"{c.section} {c.title} {c.text}" for c in retrieved]
+            pinned = [retrieved[i] for i in representatives(facets, evidence)[: request.top_k]]
+            ids = {c.chunk_id for c in pinned}
+            diversified = (pinned + [c for c in diversified if c.chunk_id not in ids])[
+                : len(diversified)
+            ]
         fields(candidates=len(retrieved))
+        if coverage_probes.get():
+            for item in diversified:
+                observe_coverage("mmr", item.text)
         with span("retrieval.rerank"):
             fields(candidates=len(diversified))
-            ranked = self.reranker.rerank(query, diversified, top_n=request.top_k)
+            ranked = self.reranker.rerank(
+                query, diversified, top_n=len(diversified) if facets else request.top_k
+            )
+            if facets:
+                # Use one reranker call on the same candidates. Reserve slots before
+                # cutting the returned ranking down to the caller's original limit.
+                texts = [
+                    f"{r.candidate.section} {r.candidate.title} {r.candidate.text}" for r in ranked
+                ]
+                indices = representatives(facets, texts)
+                order = indices + [i for i in range(len(ranked)) if i not in indices]
+                ranked = [ranked[i] for i in order[: request.top_k]]
             fields(hits=len(ranked))
         return DocumentRetrievalResult(
             query=query,

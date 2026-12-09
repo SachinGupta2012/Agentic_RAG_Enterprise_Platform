@@ -1,0 +1,37 @@
+[
+  {
+    "sample": 1,
+    "pool_state": "cold",
+    "checkout_ms": 3818.84,
+    "select_ms": 485.37,
+    "commit_ms": 242.1
+  },
+  {
+    "sample": 2,
+    "pool_state": "warm",
+    "checkout_ms": 242.51,
+    "select_ms": 537.48,
+    "commit_ms": 245.42
+  },
+  {
+    "sample": 3,
+    "pool_state": "warm",
+    "checkout_ms": 245.73,
+    "select_ms": 487.31,
+    "commit_ms": 249.76
+  },
+  {
+    "sample": 4,
+    "pool_state": "warm",
+    "checkout_ms": 243.39,
+    "select_ms": 485.57,
+    "commit_ms": 241.96
+  },
+  {
+    "sample": 5,
+    "pool_state": "warm",
+    "checkout_ms": 247.5,
+    "select_ms": 487.69,
+    "commit_ms": 244.37
+  }
+]
