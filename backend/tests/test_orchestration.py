@@ -272,6 +272,17 @@ async def test_no_ticket_evidence_recovers_once_from_documents() -> None:
     assert result.counters["investigations"] == 1
 
 
+async def test_historical_reply_abstention_keeps_recovery_in_ticket_collection() -> None:
+    documents = DocumentRetrieverStub()
+    result, _, store, backend = await run(
+        query="What diagnostics did the historical support case request for the Coral adapter?",
+        backend=Backend(abstain=True),
+        document_retriever=documents,
+    )
+    assert len(store.requests) == 1 and not documents.requests
+    assert len(backend.calls) == 1 and result.reason == "model_abstained"
+
+
 async def test_mixed_request_answers_supported_part_and_declines_secret_once() -> None:
     query = (
         "Explain the documented browser-cache action AND give my private current "

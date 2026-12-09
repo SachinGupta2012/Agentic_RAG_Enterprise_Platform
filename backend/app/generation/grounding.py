@@ -83,9 +83,15 @@ def grounding_rejection(
         r"\b(?:our|internal|private)\s+([a-z0-9]+(?:[-_][a-z0-9]+)+)\b", question, re.I
     ):
         targets.add(re.sub(r"\s+(?:service|deployment|application)$", "", _words(private_name[1])))
-    for match in _TARGET.finditer(query):
-        name = _BOUNDARY.split(query[: match.start()])[-1].strip()
-        if re.match(r"\s+(?:named|called)\s+", query[match.end() :]):
+    for match in _TARGET.finditer(question):
+        # "Cluster-management" describes a topic. In "project-orion service"
+        # the later standalone noun still binds the full project-orion identifier.
+        if re.match(r"[-_]\w", question[match.end() :]):
+            continue
+        before = _words(question[: match.start()])
+        after = " " + _words(question[match.end() :])
+        name = _BOUNDARY.split(before)[-1].strip()
+        if re.match(r"\s+(?:named|called)\s+", after):
             explicit = re.search(
                 r"\b" + match[0] + r"\s+(?:named|called)\s+([\w.-]+)", question, re.I
             )
@@ -93,21 +99,21 @@ def grounding_rejection(
                 targets.add(_words(explicit[1]))
                 continue
         if re.search(r"\b(?:actual|ordinary|generic)$", name) and re.match(
-            r"\s+(?:records|data|workloads|resources|instances)\b", query[match.end() :]
+            r"\s+(?:records|data|workloads|resources|instances)\b", after
         ):
             continue
-        if match[0] == "example" and re.fullmatch(
+        if match[0].casefold() == "example" and re.fullmatch(
             r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|several|some|many|any|these|those)",
             name,
         ):
             continue
         if re.search(r"\b(?:managed|controlled|backed|driven|based)$", name) and re.match(
-            r"\s+(?:replicas?|instances?|processes?|workers?|resources?)\b", query[match.end() :]
+            r"\s+(?:replicas?|instances?|processes?|workers?|resources?)\b", after
         ):
             continue
         if not name:
-            after = re.match(r"\s+(?:named|called)\s+([\w-]+)", query[match.end() :])
-            name = after[1] if after else ""
+            named = re.match(r"\s+(?:named|called)\s+([\w-]+)", after)
+            name = named[1] if named else ""
         if name and name not in {"specific", "named", "existing", "new", "private", "running"}:
             targets.add(name)
     if not targets:

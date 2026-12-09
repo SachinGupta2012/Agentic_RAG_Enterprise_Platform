@@ -6,6 +6,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.io_budget import RunBudget, active_budget
 from app.generation.config import GenerationSettings
 from app.generation.dependencies import get_response_service
 from app.generation.schemas import EvidenceSource, GenerationRequestPart
@@ -240,6 +241,42 @@ def test_structured_generation_is_opt_in_and_schema_tokens_are_budgeted() -> Non
     with pytest.raises(ProviderError, match="token budget"):
         bounded.complete_structured("Return JSON", "{}", {**schema, "description": "x" * 6000})
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize("second_bytes,allowed", [(4200, True), (5400, False)])
+def test_repair_with_larger_evidence_uses_only_remaining_output_room(second_bytes, allowed):
+    payloads = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 1000},
+            },
+        )
+
+    config = settings(tokens_per_minute=3000, max_output_tokens=1024)
+    client = HTTPChatClient("groq", config, transport=httpx.MockTransport(handler))
+    budget = RunBudget(seconds=30, attempts=2, tokens=6000)
+    marker = active_budget.set(budget)
+    schema = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+    try:
+        client.complete_structured("system", "first", schema)
+        larger_context = "x" * second_bytes
+        if allowed:
+            client.complete_structured("system", larger_context, schema)
+            assert 512 <= payloads[1]["max_tokens"] < config.max_output_tokens
+            assert payloads[1]["messages"][-1]["content"] == larger_context
+            assert budget.last_reservation == 2000
+        else:
+            with pytest.raises(ProviderRateLimited):
+                client.complete_structured("system", larger_context, schema)
+            assert len(payloads) == budget.llm_attempts == 1
+        assert payloads[0]["max_tokens"] == config.max_output_tokens
+    finally:
+        active_budget.reset(marker)
 
 
 def test_citation_must_quote_resolution_not_customer_request() -> None:

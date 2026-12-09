@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
+from app.core.config import get_settings
 from app.core.io_budget import BudgetExceeded, active_budget
 from app.generation.config import GenerationSettings, Provider
 from app.observability import error, fields, span
@@ -70,8 +71,8 @@ class RequestBudget:
         self._events: deque[Reservation] = deque()
         self._cooldown = 0.0
 
-    def reserve(self, tokens: int) -> Reservation:
-        return self._admit(tokens, reserve=True)
+    def reserve(self, tokens: int, *, flexible_output: int = 0) -> Reservation:
+        return self._admit(tokens, reserve=True, flexible_output=flexible_output)
 
     def check_available(self, tokens: int | None = None) -> None:
         """Observe known cooldowns and exhausted windows without reserving capacity."""
@@ -79,30 +80,33 @@ class RequestBudget:
             tokens if tokens is not None else self.settings.max_output_tokens + 1, reserve=False
         )
 
-    def _admit(self, tokens: int, *, reserve: bool) -> Reservation:
+    def _admit(self, tokens: int, *, reserve: bool, flexible_output: int = 0) -> Reservation:
         with self._lock:
             now = self.clock()
             while self._events and now - self._events[0].timestamp >= 60:
                 self._events.popleft()
             if now < self._cooldown:
                 raise ProviderRateLimited(self._cooldown - now)
-            if tokens > self.settings.tokens_per_minute:
+            minimum = tokens - flexible_output
+            if minimum > self.settings.tokens_per_minute:
                 raise ProviderError("Configured context exceeds the per-request token budget.")
+            used = sum(event.tokens for event in self._events)
+            # Size and reserve under the same lock as concurrent admissions.
+            tokens = max(minimum, min(tokens, self.settings.tokens_per_minute - used))
             if self._events and (
                 len(self._events) >= self.settings.requests_per_minute
-                or sum(event.tokens for event in self._events) + tokens
-                > self.settings.tokens_per_minute
+                or used + tokens > self.settings.tokens_per_minute
             ):
                 # Wait until BOTH limits admit the whole reservation. Expiring just
                 # the oldest event can still leave insufficient capacity for a retry.
-                remaining_tokens = sum(event.tokens for event in self._events)
+                remaining_tokens = used
                 remaining_requests = len(self._events)
                 for event in self._events:
                     remaining_tokens -= event.tokens
                     remaining_requests -= 1
                     if (
                         remaining_requests < self.settings.requests_per_minute
-                        and remaining_tokens + tokens <= self.settings.tokens_per_minute
+                        and remaining_tokens + minimum <= self.settings.tokens_per_minute
                     ):
                         raise ProviderRateLimited(60 - (now - event.timestamp))
             reservation = Reservation(now, tokens)
@@ -220,12 +224,23 @@ class HTTPChatClient:
             timeout=self.settings.timeout_seconds, transport=self.transport
         ) as client:
             for attempt in range(2):
-                reservation = self.budget.reserve(tokens)
                 run_budget = active_budget.get()
+                flexible_output = 0
+                if schema is not None and run_budget is not None and run_budget.usage_reports:
+                    flexible_output = max(
+                        0,
+                        self.settings.max_output_tokens
+                        - get_settings().generation_repair_min_output_tokens,
+                    )
+                reservation = self.budget.reserve(tokens, flexible_output=flexible_output)
+                if flexible_output:
+                    payload["max_tokens"] = self.settings.max_output_tokens - (
+                        tokens - reservation.tokens
+                    )
                 timeout = self.settings.timeout_seconds
                 if run_budget is not None:
                     try:
-                        timeout = min(timeout, run_budget.reserve("llm", tokens))
+                        timeout = min(timeout, run_budget.reserve("llm", reservation.tokens))
                     except BudgetExceeded:
                         self.budget.release_unused(reservation)
                         raise

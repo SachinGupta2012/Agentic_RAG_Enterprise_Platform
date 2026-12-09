@@ -1,5 +1,6 @@
 """API schemas and strict model output contracts."""
 
+from collections.abc import Mapping
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,6 +32,14 @@ class SupportedClaim(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     text: str = Field(min_length=3, max_length=1200)
     evidence: list[EvidenceQuote] = Field(min_length=1, max_length=3)
+
+    def with_citations(self, sources: Mapping[str, EvidenceSource]) -> str:
+        ids = dict.fromkeys(
+            sources[e.source_id].ticket_id for e in self.evidence if e.source_id in sources
+        )
+        # A Markdown closing fence must be on its own line.
+        separator = "\n\n" if self.text.splitlines()[-1].strip().startswith(("```", "~~~")) else " "
+        return self.text + separator + " ".join(f"[{identifier}]" for identifier in ids)
 
 
 class GeneratedPayload(BaseModel):

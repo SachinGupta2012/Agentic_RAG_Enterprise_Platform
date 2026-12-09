@@ -708,7 +708,7 @@ class ResponseService:
                             claim.text, " ".join(e.quote for e in claim.evidence)
                         ):
                             rejection = "unsupported_selection_responsibility"
-                        claim.text = " ".join(redact_pii(claim.text)[0].split())
+                        claim.text = redact_pii(claim.text)[0].strip()
                         if len(claim.text) < 3:
                             rejection = "empty_claim"
                         if rejection:
@@ -797,16 +797,7 @@ class ResponseService:
                     result.claims = claims
                     for claim in claims:
                         observe_coverage("verified", claim.text)
-                    lines = []
-                    for claim in claims:
-                        ticket_ids = dict.fromkeys(
-                            by_id[e.source_id].ticket_id for e in claim.evidence
-                        )
-                        lines.append(
-                            claim.text
-                            + " "
-                            + " ".join(f"[{ticket_id}]" for ticket_id in ticket_ids)
-                        )
+                    lines = [claim.with_citations(by_id) for claim in claims]
                     result.answer = "\n\n".join(lines)
                     if rejected_parts and not parts:
                         result.answer += "\n\nI could verify only part of this request against the available evidence."

@@ -130,6 +130,7 @@ never stores raw queries or chunks.
 | `GENERATION_CLOUDFLARE_MODEL` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Cloudflare model |
 | `GENERATION_TEMPERATURE` | `0` | Sampling temperature |
 | `GENERATION_MAX_OUTPUT_TOKENS` | `1536` | Per-generation output cap |
+| `GENERATION_REPAIR_MIN_OUTPUT_TOKENS` | `512` | Minimum output room for a structured repair when the remaining local quota is too small for the normal cap. A lower configured maximum still applies. |
 | `GENERATION_TIMEOUT_SECONDS` | `30` | Provider timeout |
 | `GENERATION_CONTEXT_CHARS` | `8000` | Bounded evidence context |
 | `GENERATION_REQUESTS_PER_MINUTE` | `6` | Process-local request admission limit |

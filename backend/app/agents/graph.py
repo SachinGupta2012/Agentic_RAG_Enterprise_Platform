@@ -495,6 +495,8 @@ def alternate_retrieval_target(data: WorkData, context: RunContext) -> Retrieval
     attempted = set(data.retrieval_targets_attempted)
     if (
         data.retrieval_target == "ticket"
+        # A manual cannot establish what support told a particular customer.
+        and not single_ticket_request(data.supported_query)
         and context.document_retriever is not None
         and not context.filters.model_dump(exclude_none=True)
         and "document" not in attempted
@@ -635,17 +637,7 @@ def qa(data: WorkData, context: RunContext) -> WorkData:
         )
         for claim in draft.claims
     )
-    lines = [
-        claim.text
-        + " "
-        + " ".join(
-            f"[{ticket}]"
-            for ticket in dict.fromkeys(
-                sources[e.source_id].ticket_id for e in claim.evidence if e.source_id in sources
-            )
-        )
-        for claim in draft.claims
-    ]
+    lines = [claim.with_citations(sources) for claim in draft.claims]
     clarified = [
         evidence_clarification(
             part,

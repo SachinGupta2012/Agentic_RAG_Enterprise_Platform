@@ -135,6 +135,29 @@ def test_scope_distinguishes_modifiers_aliases_and_named_examples():
     )
 
 
+def test_hyphenated_topic_does_not_introduce_an_unrelated_named_target():
+    question = "Which details did the historical cluster-management reply request?"
+    action = "The technician requested the local audit log."
+    assert grounding_rejection(question, action, [("Support ticket", action)]) is None
+    targeted = "How do I deploy the project-orion service?"
+    assert (
+        grounding_rejection(
+            targeted,
+            "Apply the manifest.",
+            [("Orion", "Deploy the project-orion service using the manifest.")],
+        )
+        is None
+    )
+    assert (
+        grounding_rejection(
+            targeted,
+            "Apply the manifest.",
+            [("Finch", "Deploy the project-finch service using the manifest.")],
+        )
+        is not None
+    )
+
+
 def test_quantity_dimensions_and_complete_commands():
     assert (
         technical_rejection("Run `orbitctl inspect`.", "orbitctl inspect <stream>")
@@ -318,6 +341,36 @@ def test_recover_only_a_cited_read_command_from_rejected_explanation():
         )
         is None
     )
+
+
+def test_delivered_procedure_preserves_command_boundaries():
+    question = "How do I inspect the two workers?"
+    commands = "docker inspect worker-blue\ndocker inspect worker-green"
+    text = f"Inspect both workers.\n\n```sh\n{commands}\n```"
+    source = SOURCE.model_copy(
+        update={"ticket_id": "DOC:synthetic", "resolution": "Inspect both workers. " + commands}
+    )
+    chat = FakeChat(
+        json.dumps(
+            {
+                "status": "answered",
+                "unanswered_request_part_ids": [],
+                "claims": [
+                    {
+                        "request_part_id": "P1",
+                        "text": text,
+                        "evidence": [{"source_id": "S1", "passage_id": 1}],
+                    }
+                ],
+            }
+        )
+    )
+    service = ResponseService(settings(), {"groq": chat})
+    result = service.generate_for_parts(
+        question, [GenerationRequestPart(part_id="P1", text=question)], [source]
+    )
+    assert result.response.claims[0].text == text
+    assert text + "\n\n[DOC:synthetic]" in result.response.answer
 
 
 def test_abstaining_model_recovers_only_exact_documented_definition():

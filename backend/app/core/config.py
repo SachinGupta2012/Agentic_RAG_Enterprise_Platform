@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     stream_heartbeat_seconds: int = Field(default=12, ge=2, le=60)
     stream_max_clients: int = Field(default=12, ge=1, le=64)
     stream_max_workers: int = Field(default=4, ge=1, le=16)
+    generation_repair_min_output_tokens: int = Field(default=512, ge=256, le=4096)
     stream_context_chars: int = Field(default=240, ge=40, le=500)
     database_schema: str = Field(default="rag_application", pattern=r"^[a-z][a-z0-9_]{0,62}$")
     database_pool_size: int = Field(default=3, ge=1, le=10)

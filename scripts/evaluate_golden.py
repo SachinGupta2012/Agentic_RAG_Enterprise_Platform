@@ -413,6 +413,14 @@ def summarize_chat(path):
         print(name, "summed_ms_per_run", series([sum(values) for values in elapsed if values]))
 
 
+def coverage_extent(matches):
+    if not matches:
+        return "no positive groups"
+    if all(matches):
+        return "all"
+    return "some" if any(matches) else "none"
+
+
 def summarize_grades(args):
     """Aggregate explicit semantic reviews without treating a QA pass as a correct answer."""
     predictions = [json.loads(line) for line in args.output.read_text(encoding="utf8").splitlines()]
@@ -424,6 +432,11 @@ def summarize_grades(args):
             for kind in ("documents", "tickets")
             for q in rows(archive, f"development_validation/{kind}/{args.split}.jsonl")
         }
+        reference = {
+            e["evidence_id"]: (e["source_id"], " ".join(e["quote"].casefold().split()))
+            for kind in ("documents", "tickets")
+            for e in rows(archive, f"development_validation/{kind}/{args.split}_evidence.jsonl")
+        }
     ids = {r["id"] for r in predictions}
     if len(predictions) != len(ids) or len(by_id) != len(grades) or ids != by_id.keys():
         raise ValueError("Each saved primary request requires one matching review")
@@ -432,6 +445,21 @@ def summarize_grades(args):
     verdicts = Counter()
     confusion = Counter()
     dispositions = defaultdict(Counter)
+    actual_by_verdict = defaultdict(Counter)
+    stage_rows = {}
+    delivery_stage = "delivered_joined"
+    evidence_by_verdict = defaultdict(Counter)
+    if args.stage_results:
+        stage_list = [
+            json.loads(line) for line in args.stage_results.read_text(encoding="utf8").splitlines()
+        ]
+        stage_rows = {r["id"]: r["evidence"] for r in stage_list}
+        if len(stage_list) != len(stage_rows) or not ids <= stage_rows.keys():
+            raise ValueError("Each graded question needs a unique corresponding stage trace")
+        if not any(
+            delivery_stage in stages for row in stage_rows.values() for stages in row.values()
+        ):
+            delivery_stage = "delivered"
     for r in predictions:
         grade, case = by_id[r["id"]], cases[r["id"]]
         verdict = grade["verdict"]
@@ -445,6 +473,36 @@ def summarize_grades(args):
             raise ValueError(f"Invalid verdict or run for {r['id']}")
         verdicts[verdict] += 1
         dispositions[case["expected_outcome"]][verdict] += 1
+        passages = defaultdict(list)
+        for a in r["attempts"]:
+            for source in a["context"]["sources"]:
+                source_id = source["ticket_id"]
+                if source_id.startswith("DOC:"):
+                    source_id = source["customer_query"].partition(" | ")[0]
+                body = source.get("resolution") or " ".join(
+                    p["text"] for p in source.get("passages", [])
+                )
+                passages[source_id].append(" ".join(body.casefold().split()))
+        required = [
+            c["evidence_ids"]
+            for c in case["required_claims"]
+            if c["kind"] == "supported" and c["evidence_ids"]
+        ]
+        matched = [
+            all(
+                any(quote in body for body in passages[origin])
+                for origin, quote in (reference[e] for e in group)
+            )
+            for group in required
+        ]
+        actual_by_verdict[verdict][coverage_extent(matched)] += 1
+        if stage_rows:
+            groups = [
+                all(delivery_stage in stage_rows[r["id"]].get(e, []) for e in c["evidence_ids"])
+                for c in case["required_claims"]
+                if c["kind"] == "supported" and c["evidence_ids"]
+            ]
+            evidence_by_verdict[verdict][coverage_extent(groups)] += 1
         accepted = len((r["result"].get("response") or {}).get("claims", []))
         rejected = sum(len(a.get("rejected_claims", [])) for a in r["attempts"])
         for population, total in (("accepted", accepted), ("rejected", rejected)):
@@ -456,6 +514,15 @@ def summarize_grades(args):
             confusion.update((population, v) for v in values)
     print("strict", f"{verdicts['strict']}/{len(predictions)}", "all outcomes", dict(verdicts))
     print("by expected outcome", {k: dict(v) for k, v in dispositions.items()})
+    print(
+        "complete reference groups across actual captured attempts",
+        {k: dict(v) for k, v in actual_by_verdict.items()},
+    )
+    if stage_rows:
+        print(
+            "complete reference groups in separate first-prompt trace at " + delivery_stage,
+            {k: dict(v) for k, v in evidence_by_verdict.items()},
+        )
     print("claim support audit", {"/".join(k): v for k, v in sorted(confusion.items())})
     for disposition, truth, label in (
         ("accepted", "unsupported", "false acceptance among judged unsupported claims"),
@@ -515,12 +582,17 @@ if __name__ == "__main__":
     )
     parser.add_argument("--review", action="store_true")
     parser.add_argument("--grades", type=Path, help="Score run-linked semantic review JSONL")
+    parser.add_argument(
+        "--stage-results", type=Path, help="Join a matching stage trace to the completed grades"
+    )
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--count", type=int, default=3)
     parser.add_argument(
         "--per-source", type=int, help="Size of a fixed development chat sample per corpus"
     )
     args = parser.parse_args()
+    if args.stage_results and not args.grades:
+        parser.error("--stage-results requires --grades")
     if args.resume and not (args.chat and args.live):
         parser.error("--resume requires --chat --live")
     if args.per_source is not None and (
