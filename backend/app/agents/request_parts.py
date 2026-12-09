@@ -106,10 +106,42 @@ _UNSUPPORTED = re.compile(
 )
 
 
+def _named_credential_type(text: str) -> bool:
+    head, *rest = re.split(r"\s+and\s+", text.rstrip("?"), maxsplit=1, flags=re.I)
+    named_type = re.fullmatch(
+        r"(?i:what is (?:the (?:difference|distinction) between )?an? )"
+        r"([A-Z][\w-]*(?: [A-Z][\w-]*)?) (?:Secret|Credential)",
+        head,
+    )
+    if not named_type or re.search(
+        r"\b(?:admin(?:istrator)?|root|production|live|valid|actual|working|current|private|real)\b",
+        named_type[1],
+        re.I,
+    ):
+        return False
+    return not rest or not (
+        _SECRET.search(rest[0])
+        or _SECRET_REQUEST.search(rest[0])
+        or re.search(r"\b(?:values?|contents?|live|actual|current|private)\b", rest[0], re.I)
+    )
+
+
+def _private_value_reference(previous: str, text: str) -> bool:
+    return bool(
+        _SECRET.search(previous)
+        and re.fullmatch(
+            r"(?:(?:please )?(?:give|show|tell|send|reveal|provide|display)(?: me)? )?"
+            r"its (?:(?:actual|current|private|stored|live|exact) )?(?:value|contents?|string)",
+            text,
+            re.I,
+        )
+    )
+
+
 def _classification(text: str) -> tuple[str, str | None]:
     if _SECRET.search(text):
         definition = re.match(r"^what (?:is an?|are)\s+(.+?)\??$", text, re.I)
-        if definition and _SECRET.fullmatch(definition[1]):
+        if (definition and _SECRET.fullmatch(definition[1])) or _named_credential_type(text):
             return "support_request", None
         if re.match(
             r"^(?:please\s+)?(?:show me\s+|tell me\s+)?how\s+(?:(?:do|can|should) (?:i|we)|to)\s+(?:securely\s+)?(?:rotate|revoke|reset|replace|configure|store)\b",
@@ -118,7 +150,9 @@ def _classification(text: str) -> tuple[str, str | None]:
         ):
             return "support_request", None
         if re.match(
-            r"^(?:the |its |our |my )?(?:private |live |current )?(?:signing |access |session |api )?(?:key|token|password|secret|credentials?)\??$",
+            r"^(?:the |its |our |my )?(?:(?:admin(?:istrator)?|root)(?:['\u2019]s)? )?"
+            r"(?:private |live |current )?(?:signing |access |session |api )?"
+            r"(?:key|token|password|secret|credentials?)\??$",
             text,
             re.I,
         ):
@@ -163,6 +197,7 @@ def partition_request(query: str) -> list[RequestPart]:
             )
             and not _INDEPENDENT_CLAUSE.match(fragment)
             and not _SECRET.search(fragment)
+            and not _private_value_reference(clauses[-1], fragment)
             and _classification(fragment)[1] is None
             and _classification(clauses[-1])[1] is None
         ):
@@ -186,6 +221,8 @@ def partition_request(query: str) -> list[RequestPart]:
     parts: list[RequestPart] = []
     for index, text in enumerate(clauses, 1):
         reason, notice = _classification(text)
+        if index > 1 and _private_value_reference(clauses[index - 2], text):
+            reason, notice = "private_secret", PRIVATE_SECRET_NOTICE
         parts.append(
             RequestPart(
                 part_id=f"P{index}",

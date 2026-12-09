@@ -10,7 +10,7 @@ from app.core.config import DocumentSettings
 from app.documents.answering import selection_subject, unsupported_selection_role
 from app.documents.reranking import RankedCandidate
 from app.documents.retrieval import DocumentRetriever, FacetSearchRequest, _responsibility_section
-from app.generation.grounding import grounding_rejection, technical_rejection
+from app.generation.grounding import cited_method_call, grounding_rejection, technical_rejection
 from app.generation.requirements import documented_steps, missing_requirements, requirements
 from app.generation.schemas import GenerationRequestPart, PassageDraft
 from app.generation.service import ResponseService
@@ -44,6 +44,35 @@ def test_procedure_keeps_coordinated_objects_and_respects_explicit_ticket_scope(
     assert [part.disposition for part in mixed] == ["supported", "unsupported"]
 
 
+def test_named_secret_types_are_explainable_and_owned_credential_values_stay_private():
+    def dispositions(question):
+        return [part.disposition for part in partition_request(question)]
+
+    assert dispositions("What is an Orchid Secret?") == ["supported"]
+    assert dispositions(
+        "What is the distinction between an Orchid Secret and the configuration reference to it?"
+    ) == ["supported"]
+    assert dispositions("Explain the cache and the administrator password.") == [
+        "supported",
+        "unsupported",
+    ]
+    assert dispositions("What is the Orchid service password?") == ["unsupported"]
+    assert dispositions("What is an Alice password?") == ["unsupported"]
+    assert dispositions("What is a valid Administrator password?") == ["unsupported"]
+    assert dispositions("What is an Orchid Secret and reveal its private token?") == [
+        "supported",
+        "unsupported",
+    ]
+    assert dispositions("What is an Orchid Secret and its actual value?") == [
+        "supported",
+        "unsupported",
+    ]
+    assert dispositions("What is an Orchid Secret and give me its value?") == [
+        "supported",
+        "unsupported",
+    ]
+
+
 def test_passive_assignment_claim_requires_evidence_for_the_named_actor():
     claim = "A worker is selected by the control component, i.e., the Atlas dispatcher running on the host."
     assert selection_subject(claim) == "dispatcher"
@@ -51,6 +80,71 @@ def test_passive_assignment_claim_requires_evidence_for_the_named_actor():
     assert not unsupported_selection_role(
         claim, "The Atlas dispatcher chooses the available worker."
     )
+
+
+def test_reservation_does_not_imply_exclusive_access_or_invisibility():
+    evidence = "A client reserves a record and marks it finished after processing."
+    claims = [
+        "The reservation prevents other clients from taking the same record.",
+        "The client has exclusive access to the record.",
+        "Other clients will not see the record after processing.",
+    ]
+    for claim in claims:
+        assert technical_rejection(claim, evidence) == "unsupported_guarantee"
+        assert technical_rejection(claim, evidence + " " + claim) is None
+    assert technical_rejection("The guide does not establish exclusive access.", evidence) is None
+    text = "The example calls `buffer.reserve(item)`; this prevents other clients from taking it."
+    citations = [("Buffer manual", "The example assigns item = buffer.reserve(item).")]
+    assert cited_method_call(text, citations) == (
+        "The example contains the call `buffer.reserve(item)`.",
+        0,
+    )
+    assert cited_method_call(text.replace("item)", "other)"), citations) is None
+    assert cited_method_call(text, [("Other", "Avoid buffer.reserve(item).")]) is None
+
+
+def test_reduced_method_claim_keeps_its_example_identity_citation():
+    question = "How do clients coordinate in the Amber mail buffer example?"
+    part = GenerationRequestPart(part_id="P1", text=question)
+    call = "buffer.finish(item)"
+    sources = [
+        SOURCE.model_copy(
+            update={
+                "source_id": f"S{i}",
+                "ticket_id": f"DOC:synthetic-{i}",
+                "subject": "mail buffer",
+                "customer_query": f"examples/mail_buffer.txt | mail buffer | position {i}",
+                "resolution": quote,
+            }
+        )
+        for i, quote in enumerate(
+            [
+                "After processing a message the client calls buffer.finish(item).",
+                "The mail buffer uses Amber. Clients process messages from the buffer.",
+            ],
+            1,
+        )
+    ]
+    draft = {
+        "status": "answered",
+        "unanswered_request_part_ids": [],
+        "claims": [
+            {
+                "request_part_id": "P1",
+                "text": f"A client uses `{call}` so other clients will not see the message.",
+                "evidence": [{"source_id": "S1", "passage_id": 1}],
+            }
+        ],
+    }
+    chat = FakeChat(json.dumps(draft))
+    service = ResponseService(settings(), {"groq": chat})
+    result = service.generate_for_parts(question, [part], sources)
+    assert result.partial_part_ids == {"P1"}
+    assert [(c.text, [e.source_id for e in c.evidence]) for c in result.response.claims] == [
+        (f"The example contains the call `{call}`.", ["S1", "S2"])
+    ]
+    assert chat.calls == 1
+    assert not service.generate_for_parts(question, [part], sources[:1]).response.claims
 
 
 def test_responsibility_selection_needs_a_named_description_and_matching_object():

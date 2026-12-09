@@ -26,6 +26,7 @@ from app.generation.config import GenerationSettings, Provider
 from app.generation.coverage import coverage_probes, observe_coverage
 from app.generation.grounding import (
     applicable_evidence,
+    cited_method_call,
     grounding_rejection,
     supported_command,
     technical_rejection,
@@ -731,27 +732,44 @@ class ResponseService:
                             rejected_parts.add(part_id)
                             if diagnostic is not None:
                                 record.setdefault("rejected_claims", []).append([index, rejection])
-                            salvage = (
-                                supported_command(
-                                    by_part.get(part_id, query), claim.text, citations
-                                )
-                                if (
+                            salvage = None
+                            if citations and all(
+                                by_id[e.source_id].ticket_id.startswith("DOC:")
+                                for e in claim.evidence
+                            ):
+                                question = by_part.get(part_id, query)
+                                if rejection == "unsupported_guarantee" or (
                                     rejection
-                                    in {"unsupported_output_field", "unsupported_claim_clause"}
-                                    and citations
-                                    and all(
-                                        by_id[e.source_id].ticket_id.startswith("DOC:")
-                                        for e in claim.evidence
+                                    in {"missing_entity_evidence", "entity_or_operation_mismatch"}
+                                    and technical_rejection(
+                                        claim.text, " ".join(q for _, q in citations)
                                     )
-                                )
-                                else None
-                            )
+                                    == "unsupported_guarantee"
+                                ):
+                                    salvage = cited_method_call(claim.text, citations)
+                                elif rejection in {
+                                    "unsupported_output_field",
+                                    "unsupported_claim_clause",
+                                }:
+                                    salvage = supported_command(question, claim.text, citations)
                             if salvage is None:
                                 continue
                             fact, citation_index = salvage
                             claim = SupportedClaim(
                                 text=fact, evidence=[claim.evidence[citation_index]]
                             )
+                            fact_citations = [citations[citation_index]]
+                            if grounding_rejection(question, fact, fact_citations):
+                                extra = find_scope_evidence(
+                                    question,
+                                    claim,
+                                    fact_citations,
+                                    by_id,
+                                    context_object["sources"],
+                                )
+                                if extra is None:
+                                    continue
+                                claim.evidence.append(extra)
                         verified.append(claim)
                         if singular_ticket:
                             ticket_anchors[part_id] = claim.evidence[0].source_id

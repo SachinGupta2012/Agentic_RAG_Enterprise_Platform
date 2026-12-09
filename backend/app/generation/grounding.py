@@ -259,6 +259,12 @@ def unsupported_guarantee(claim: str, evidence: str) -> bool:
         r"\bexactly[- ]once\b",
         r"\b(?:duplicate[- ]free|not duplicated|never duplicated|without duplication|no duplicates?)\b",
         r"\bguarantee(?:s|d)?\b",
+        r"\b(?:exclusive (?:access|ownership)|mutual exclusion|"
+        r"(?:prevents?|stops?|blocks?) (?:any )?other \w+ from "
+        r"(?:taking|acquiring|claiming|processing|consuming)|"
+        r"(?:no other \w+ (?:can|may)|other \w+ (?:cannot|can't)) "
+        r"(?:take|acquire|claim|process|consume))\b",
+        r"\b(?:no other \w+ will|other \w+ (?:will not|won't)) (?:see|receive)\b",
     )
 
     def asserts(text: str, pattern: str) -> bool:
@@ -331,6 +337,22 @@ def supported_command(
                 technical_rejection(fact, quote) is None
                 and grounding_rejection(question, fact, [(locator, quote)]) is None
             ):
+                return fact, index
+    return None
+
+
+def cited_method_call(claim: str, citations: list[tuple[str, str]]) -> tuple[str, int] | None:
+    """Extract a literal call for subsequent validation against the requested example."""
+    for call in re.findall(r"`([A-Za-z_]\w*(?:\.\w+)+\([\w ,=.\-]*\))`", claim):
+        if re.search(r"password|secret|credential|token|private_key", call, re.I):
+            continue
+        fact = f"The example contains the call `{call}`."
+        for index, (_, quote) in enumerate(citations):
+            if not re.search(r"(?<![\w.])" + re.escape(call), quote) or re.search(
+                r"\b(?:never|avoid|deprecated|do not|must not)\b", quote, re.I
+            ):
+                continue
+            if technical_rejection(fact, quote) is None:
                 return fact, index
     return None
 
