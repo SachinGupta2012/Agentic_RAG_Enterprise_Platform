@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from app.agents.state import RequestPart
+from app.generation.requirements import comparison_modifier
 
 PRIVATE_SECRET_NOTICE = (
     "I cannot provide or retrieve passwords, credentials, or other private secrets."
@@ -183,11 +184,25 @@ def partition_request(query: str) -> list[RequestPart]:
     for separator, fragment in zip(segments[1::2], segments[2::2], strict=True):
         fragment = fragment.strip(" ,")
         if not fragment:
+            if separator == "Plus" and clauses and re.search(r"\b[A-Z][\w-]*$", clauses[-1]):
+                clauses[-1] += " Plus"
+            continue
+        if (
+            clauses
+            and re.search(r"\b(?:compare|contrast|difference|differ|versus)\b", clauses[-1], re.I)
+            and comparison_modifier(fragment)
+        ):
+            clauses[-1] += "; " + fragment
             continue
         if (
             clauses
             and (
                 (separator.casefold() == "and" and _COMPOUND_REQUEST.search(clauses[-1]))
+                or (
+                    separator.casefold() == "and"
+                    and re.search(r"\b(?:two|both)\b", clauses[-1], re.I)
+                    and re.match(r"^for\s+", fragment, re.I)
+                )
                 or (
                     separator.casefold() == "and"
                     and re.search(r"\b(?:after|before|while)\b", clauses[-1], re.I)

@@ -60,6 +60,13 @@ def classify_retrieval_target(text: str) -> RetrievalTarget:
     if ticket:
         return "ticket"
     if re.search(
+        r"\bhistorical\s+(?:[\w-]+\s+){0,3}(?:recommendations?|remedies|diagnoses)\b|"
+        r"\b(?:diagnostics?|details|information)\s+(?:(?:was|were)\s+)?requested\s+(?:for|after|when)\b",
+        text,
+        re.I,
+    ):
+        return "ticket"
+    if re.search(
         r"\b(?:documented\s+(?:steps?|commands?|instructions?)|(?:which|what)\s+"
         r"(?:(?:shell|CLI)\s+)?commands?|in (?:which|what) order (?:does|do|should)|"
         r"(?:the|this) example)\b",

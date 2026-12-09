@@ -61,12 +61,51 @@ def terms(value: str) -> set[str]:
     return words
 
 
+def comparison_modifier(text: str) -> bool:
+    """Recognize presentation instructions that add no separate evidence request."""
+    objects = (
+        r"(?:the |their |both )?(?:[\w]+-specific )?"
+        r"(?:answers|cases|examples|procedures|recommendations|remedies|settings|steps)"
+    )
+    return bool(
+        re.fullmatch(
+            rf"(?:keep {objects} (?:separate|distinct)|do not (?:combine|mix|merge) {objects})",
+            text.strip(" .?!"),
+            re.I,
+        )
+    )
+
+
 def requirements(text: str) -> list[str]:
     """Keep policy parts intact; split their explicit subjects, fields or ordered steps."""
     text = text.strip(" .?!")
+    head, separator, tail = text.rpartition(";")
+    if separator and comparison_modifier(tail):
+        text = head.strip()
+    # Repeated prepositions also identify two explicit subjects, including
+    # within a question introduced by background about both cases.
+    paired = re.split(r"\s+and\s+for\s+", text, maxsplit=1, flags=re.I)
+    if len(paired) == 2 and re.search(r"\b(?:two|both)\b", paired[0], re.I):
+        before = re.split(r"\bfor\s+", paired[0], flags=re.I)
+        if len(before) > 1 and before[-1].strip() and paired[1].strip():
+            return [before[-1].strip(), paired[1].strip()]
+    introduction = re.search(
+        r"^(?:compare|contrast|distinguish)\s+|\bdifference(?:s)? between\s+", text, re.I
+    )
+    if introduction:
+        body = text[introduction.end() :]
+        for link in re.finditer(r"\s+(and|with|to|versus|vs\.?)\s+", body, re.I):
+            left, right = body[: link.start()].strip(), body[link.end() :].strip()
+            if link[1].lower() == "to" and re.search(
+                r"\b(?:fail(?:s|ed|ing)?|unable|trying|tried|designed|configured|required|attempt(?:s|ed|ing)?)$",
+                left,
+                re.I,
+            ):
+                continue
+            if left and right:
+                return [left, right]
     comparison = re.search(
-        r"(?:^(?:compare|contrast|distinguish)\s+|\bdifference(?:s)? between\s+)(.+?)\s+(?:and|with|to|versus|vs\.?)\s+(.+)$"
-        r"|^how (?:do|does) (.+?) differ from (.+)$|^how (?:do|does) (.+?) and (.+?) differ\b.*$|^(.+?)\s+(?:versus|vs\.?)\s+(.+)$",
+        r"^how (?:do|does) (.+?) differ from (.+)$|^how (?:do|does) (.+?) and (.+?) differ\b.*$|^(.+?)\s+(?:versus|vs\.?)\s+(.+)$",
         text,
         re.I,
     )

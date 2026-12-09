@@ -423,6 +423,78 @@ def test_ranking_and_excerpt_protect_each_requirement():
     )
 
 
+def test_comparison_preserves_named_products_actions_and_presentation_constraints():
+    query = (
+        "Compare the diagnostics requested for Beacon failing to start and Atlas Plus; "
+        "keep the recommendations separate; provide the administrator password."
+    )
+    compare, private = partition_request(query)
+    assert compare.disposition == "supported" and private.disposition == "unsupported"
+    assert compare.text.endswith("Atlas Plus; keep the recommendations separate")
+    assert requirements(compare.text) == [
+        "the diagnostics requested for Beacon failing to start",
+        "Atlas Plus",
+    ]
+    assert classify_retrieval_target(compare.text) == "ticket"
+    assert (
+        classify_retrieval_target(
+            "Compare the historical maintenance recommendations for two printers."
+        )
+        == "ticket"
+    )
+    assert (
+        classify_retrieval_target(
+            "Compare the diagnostics requested for these units in the manual."
+        )
+        == "document"
+    )
+    assert requirements("Compare Beacon to Atlas") == ["Beacon", "Atlas"]
+    paired = partition_request(
+        "For two incident tickets, what details were requested for Atlas 2.1 and for Amber Plus?"
+    )
+    assert len(paired) == 1 and requirements(paired[0].text) == ["Atlas 2.1", "Amber Plus"]
+
+
+def test_ticket_comparison_reserves_evidence_for_both_sides_in_one_search(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.agents import graph
+    from app.agents.state import OrchestrationRequest
+    from app.retrieval.schemas import RetrievalFilters
+
+    query = "Compare the historical recommendations for the amber inlet and the cobalt valve"
+    issues = ["amber inlet", "amber inlet", "ordinary problem", "cobalt valve"]
+    calls = []
+
+    def search(store, request):
+        calls.append(request.top_k)
+        hits = [SimpleNamespace(ticket_id=str(i)) for i in range(len(issues[: request.top_k]))]
+        result = SimpleNamespace(hits=hits, retrieval_mode="hybrid_rrf", collection="tickets")
+        return result, {
+            h.ticket_id: {
+                "subject": issues[int(h.ticket_id)],
+                "customer_query": issues[int(h.ticket_id)],
+                "agent_response": "An applicable reply.",
+                "split": "retrieval",
+            }
+            for h in hits
+        }
+
+    monkeypatch.setattr(graph, "ticket_evidence", search)
+    data = SimpleNamespace(
+        query=query, request=OrchestrationRequest(query=query), retrieval_target="ticket"
+    )
+    context = Mock(filters=RetrievalFilters())
+    sources, ranks, _, _ = graph._ticket_evidence(data, context)
+    assert calls == [12] and len(sources) == 3
+    assert [s.subject for s in sources[:2]] == ["amber inlet", "cobalt valve"]
+    assert set(ranks) == {s.ticket_id for s in sources} and ranks["3"] == 4
+    data.request = OrchestrationRequest(query=query, top_k=2)
+    sources, _, _, _ = graph._ticket_evidence(data, context)
+    assert calls == [12, 2] and len(sources) == 2
+
+
 def test_historical_reply_and_walkthrough_route_to_the_requested_source():
     from app.agents.request_parts import partition_request
 

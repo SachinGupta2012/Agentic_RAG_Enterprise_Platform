@@ -50,6 +50,7 @@ from app.generation.requirements import (
     documented_steps,
     missing_requirements,
     representatives,
+    requirements,
     selection_facets,
     terms,
 )
@@ -235,13 +236,32 @@ def _ticket_evidence(
     data: WorkData, context: RunContext
 ) -> tuple[list[EvidenceSource], dict[str, int], str, str]:
     depth = data.request.top_k
-    if "top_k" not in data.request.model_fields_set and single_ticket_request(data.query):
-        depth = max(depth, get_settings().historical_ticket_top_k)
+    pool_depth = depth
+    facets: list[str] = []
+    if "top_k" not in data.request.model_fields_set:
+        settings = get_settings()
+        if single_ticket_request(data.query):
+            depth = pool_depth = max(depth, settings.historical_ticket_top_k)
+        elif data.retrieval_target == "ticket" and re.search(
+            r"\b(?:compare|contrast|difference|differ|versus|"
+            r"(?:two|both)\b.{0,60}\b(?:cases|tickets|incidents|replies))\b",
+            data.query,
+            re.I,
+        ):
+            facets = requirements(data.query)
+            if len(facets) == 2:
+                pool_depth = max(
+                    depth,
+                    min(
+                        settings.ticket_comparison_candidate_limit,
+                        data.request.prefetch_limit or settings.retrieval_prefetch_limit,
+                    ),
+                )
     result, payloads = ticket_evidence(
         context.store,
         RetrievalSearchRequest(
             query=data.query,
-            top_k=depth,
+            top_k=pool_depth,
             mode=data.request.mode,
             prefetch_limit=data.request.prefetch_limit,
             filters=context.filters.model_copy(deep=True),
@@ -259,9 +279,18 @@ def _ticket_evidence(
         for hit in result.hits
         if payloads.get(hit.ticket_id, {}).get("split") == "retrieval"
     ]
+    if len(sources) > depth and len(facets) == 2:
+        first = representatives(facets, [f"{s.subject} {s.customer_query}" for s in sources])
+        order = dict.fromkeys([*first, *range(len(sources))])
+        sources = [sources[i] for i in order][:depth]
+    selected = {s.ticket_id for s in sources}
     return (
         sources,
-        {hit.ticket_id: index for index, hit in enumerate(result.hits, 1)},
+        {
+            hit.ticket_id: index
+            for index, hit in enumerate(result.hits, 1)
+            if hit.ticket_id in selected
+        },
         result.retrieval_mode,
         result.collection,
     )
