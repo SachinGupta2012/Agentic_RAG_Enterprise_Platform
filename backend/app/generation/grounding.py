@@ -76,6 +76,8 @@ def grounding_rejection(
     question: str, claim: str, citations: list[tuple[str, str]], *, candidate: bool = False
 ) -> str | None:
     """Bind an explicitly named subject and requested operation to the same citation."""
+    if not candidate and _cross_interface_operation(question, claim, citations):
+        return "wrong_operation_interface"
     query = _words(question)
     operations = [op for request, op in _OPERATIONS if re.search(request, query)]
     targets = set()
@@ -216,6 +218,62 @@ def grounding_rejection(
         else technical_rejection(claim, " ".join(bound_text))
         or assertion_rejection(claim, citations)
     )
+
+
+def _cross_interface_operation(question: str, claim: str, citations: list[tuple[str, str]]) -> bool:
+    """A procedure shown for a CLI or SDK cannot establish a direct API operation."""
+    api = r"\b(?:REST(?:ful)?|HTTP|web)\s+API\b"
+    alternative = r"\b(?:SDKs?|CLI|command[- ]line (?:interface|tool))\b"
+    if not (re.search(r"\bhow\b", question, re.I) and re.search(api, question, re.I)):
+        return False
+    if not re.search(api, claim, re.I):
+        return False
+    for operation in (
+        r"creat(?:e[ds]?|ing|ion)",
+        r"delet(?:e[ds]?|ing|ion)",
+        r"updat(?:e[ds]?|ing)",
+    ):
+        verb = rf"\b{operation}\b"
+        operation_claim = re.search(verb, claim, re.I)
+        if not operation_claim or not re.search(verb, question, re.I):
+            continue
+        if re.search(
+            r"\b(?:cannot|unable|undocumented|does not|not documented|insufficient)\b[^;.!?]{0,75}$",
+            claim[: operation_claim.start()],
+            re.I,
+        ) or re.match(
+            r"\s+(?:(?:procedure|steps?|instructions?|request|operation)\s+)?"
+            r"(?:is|are)\s+(?:undocumented|unsupported|not (?:documented|described|shown))\b",
+            claim[operation_claim.end() :],
+            re.I,
+        ):
+            continue
+        other_interface = False
+        for locator, quote in citations:
+            for sentence in re.split(r"(?<=[.!?;])\s+|\n+|\b(?:whereas|but)\b", quote, flags=re.I):
+                if not re.search(verb, sentence, re.I):
+                    continue
+                if re.search(r"\b(?:not|cannot|never|unsupported)\b", sentence, re.I):
+                    continue
+                if re.search(api, sentence, re.I) and (
+                    not re.search(alternative, sentence, re.I)
+                    or re.search(
+                        rf"(?:{alternative}\s+(?:and|or)\s+(?:the\s+)?{api}|"
+                        rf"{api}\s+(?:and|or)\s+(?:the\s+)?{alternative})",
+                        sentence,
+                        re.I,
+                    )
+                ):
+                    return False
+                if re.search(alternative, sentence, re.I):
+                    other_interface = True
+                elif re.search(api, locator, re.I) or re.search(
+                    r"\b(?:GET|POST|PUT|PATCH|DELETE)\s+/", sentence
+                ):
+                    return False
+        if other_interface:
+            return True
+    return False
 
 
 def assertion_rejection(claim: str, citations: list[tuple[str, str]]) -> str | None:

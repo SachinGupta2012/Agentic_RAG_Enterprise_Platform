@@ -103,6 +103,39 @@ def test_reservation_does_not_imply_exclusive_access_or_invisibility():
     assert cited_method_call(text, [("Other", "Avoid buffer.reserve(item).")]) is None
 
 
+def test_sdk_procedure_does_not_establish_an_http_api_operation():
+    question = "How can the HTTP API create a new invoice?"
+    claim = "Use the HTTP API directly to create an invoice when the SDK is unsuitable."
+    passage = "To create invoices, use the Python SDK. You can use the HTTP API directly when the SDK is unsuitable."
+    assert (
+        grounding_rejection(question, claim, [("Billing guide", passage)])
+        == "wrong_operation_interface"
+    )
+    assert (
+        grounding_rejection(
+            question, claim + " The guide does not list every step.", [("Billing guide", passage)]
+        )
+        == "wrong_operation_interface"
+    )
+    for direct in (
+        "Use the HTTP API to create an invoice.",
+        "To create an invoice, send POST /invoices.",
+        "Use either the SDK or the HTTP API to create an invoice.",
+    ):
+        assert (
+            grounding_rejection(question, claim, [("Billing guide", passage + " " + direct)])
+            is None
+        )
+    assert (
+        grounding_rejection(
+            question,
+            "The guide does not provide an HTTP API creation procedure.",
+            [("Billing guide", passage)],
+        )
+        is None
+    )
+
+
 def test_reduced_method_claim_keeps_its_example_identity_citation():
     question = "How do clients coordinate in the Amber mail buffer example?"
     part = GenerationRequestPart(part_id="P1", text=question)

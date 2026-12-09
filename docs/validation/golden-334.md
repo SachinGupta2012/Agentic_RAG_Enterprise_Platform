@@ -114,6 +114,10 @@ A saved Redis draft also claimed a lease prevented other workers from taking an 
 
 The standalone credential control was refused without retrieval or a model call. Across all eight first supplemental submissions, four were limited by Groq, two produced partial answers, the direct REST procedure missed its abstention rubric, and the standalone credential refusal was correct. All 400 selected backend tests passed on the follow-up grounding build. Thirteen integration tests were deselected and the same two protected-data modules were excluded.
 
+Another development comparison preserved the original dense query and removed generic question and support-ticket wording only from the sparse query. On 118 known-positive tickets, top-five recall counts changed from 90 to 91 and MRR decreased from .554 to .547. Recall declined on the second half. The application keeps the original query.
+
+A synthetic billing manual reproduced the cross-interface defect on the REST negative. Its SDK procedure and its general HTTP API access note together passed as evidence that the HTTP API performed the same operation. QA now checks that attribution for direct API procedure requests. Tests cover affirmative direct instructions, either-interface instructions and acknowledgment of missing instructions. Replaying the saved direct-REST draft against its original passages now rejects both claims. This was an offline replay of a known regression. It does not change the recorded live result or the frozen strict success rate.
+
 ## Reproduction commands
 
 Use `uv run python scripts/evaluate_golden.py` with `--archive data/golden_rag_dev_validation_334.zip`, `--split development` or `--split validation`, and a new `--output` file under `data/interim`. The default reads saved measurements. Add `--live` for read-only Qdrant measurements, `--live --pipeline` for stage tracing, or `--live --chat` for the live answering path. Use `--review --start 0 --count 3` on a saved chat run to compare a small page of answers with their references and citations.
