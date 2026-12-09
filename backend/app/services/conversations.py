@@ -352,12 +352,17 @@ class ConversationService:
         async with self.sessions.begin() as session:
             await self.bounds(session)
             conversation = await self.conversation(session, identity)
-            prior = await session.scalar(
-                select(WorkflowRun).where(
-                    WorkflowRun.conversation_id == identity,
-                    WorkflowRun.idempotency_key == submission.idempotency_key,
+            # This row is locked. A reservation inserts its user message and
+            # increments the sequence in the same transaction as its run.
+            has_history = conversation.next_sequence > 1
+            prior = None
+            if has_history:
+                prior = await session.scalar(
+                    select(WorkflowRun).where(
+                        WorkflowRun.conversation_id == identity,
+                        WorkflowRun.idempotency_key == submission.idempotency_key,
+                    )
                 )
-            )
             if prior:
                 if streaming and (
                     not prior.stream
@@ -397,7 +402,7 @@ class ConversationService:
                     metadata["context_message_id"] = (original.stream or {}).get(
                         "context_message_id"
                     )
-                elif context:
+                elif context and has_history:
                     previous = await session.scalar(
                         select(Message)
                         .where(Message.conversation_id == identity, Message.role == "user")

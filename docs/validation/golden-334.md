@@ -118,6 +118,14 @@ Another development comparison preserved the original dense query and removed ge
 
 A synthetic billing manual reproduced the cross-interface defect on the REST negative. Its SDK procedure and its general HTTP API access note together passed as evidence that the HTTP API performed the same operation. QA now checks that attribution for direct API procedure requests. Tests cover affirmative direct instructions, either-interface instructions and acknowledgment of missing instructions. Replaying the saved direct-REST draft against its original passages now rejects both claims. This was an offline replay of a known regression. It does not change the recorded live result or the frozen strict success rate.
 
+### Follow-up on ticket ranking and response time
+
+On the same 118 eligible development tickets, equal weights for dense and sparse retrieval put the known ticket first 52 times and in the first five 89 times (MRR .562). Doubling the sparse weight gave 49 and 88 (.539). Doubling the dense weight gave 51 and 91 (.564), with lower MRR on the first half. The serving weights stay equal.
+
+On build `78e7023`, a fresh two-document control returned the requested kube-proxy behavior and the worker's `q.complete(item)` call. The two citations directly show those requested facts. The code citation does not independently show the object's initialization or lease. It took one Groq call, 2,233 actual tokens and no investigation. The mixed API-server and password control received a provider 429 and still explicitly refused the password. The repeat of the Job-events and Databricks-formats control also received a 429. The original failed submission is retained. These outcomes cannot establish a release success rate.
+
+Four fresh Neon conversations per version isolated the first run reservation with conversation context enabled. Median reservation time fell from 2.77 s to 2.14 s. The measured SQL statements fell from seven to five, including both inserts. A locked conversation with its initial message sequence cannot have a previous request or user message, so those two reads are unnecessary. All eight duplicate submissions returned the original running run ID with a conflict. The isolated-schema concurrent idempotency and interruption test also passed. This measures the reservation only. Subsequent messages still check prior history and keep their existing behavior.
+
 ## Reproduction commands
 
 Use `uv run python scripts/evaluate_golden.py` with `--archive data/golden_rag_dev_validation_334.zip`, `--split development` or `--split validation`, and a new `--output` file under `data/interim`. The default reads saved measurements. Add `--live` for read-only Qdrant measurements, `--live --pipeline` for stage tracing, or `--live --chat` for the live answering path. Use `--review --start 0 --count 3` on a saved chat run to compare a small page of answers with their references and citations.
