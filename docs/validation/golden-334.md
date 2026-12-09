@@ -4,6 +4,25 @@ The starting checkpoint is `ae6c888`. The supplied archive has 261 development q
 
 ## Measurement
 
+**Release decision for frozen build `86651ee`: hold.** The 73 live requests yielded 23 strict successes (31.5%, including one justified abstention), 20 partial answers, eight incorrect answers, 20 incorrect full abstentions and two local quota failures. Documents scored 8/31 and tickets 15/42. All 73 first submissions count. Of the 50 answers that passed application QA, 22 met the full reference, 20 were partial and eight were wrong. The other strict success was the justified abstention.
+
+| Acceptance check | Observed | Target |
+| --- | ---: | ---: |
+| Strict successes | 23/73 (31.5%) | At least 80% |
+| Incorrect full abstentions | 20/73 (27.4%), or 20/72 expected to answer | At most 5% |
+| Investigation | 5/73 (6.8%) | At most 25% |
+| Workflow time, mean / P95 | 11.30 s / 18.87 s | At most 15 s / 25 s |
+| First durable SSE event / first workflow event, means | 2.80 s / 5.21 s | First meaningful event within 2 s where feasible |
+| Reserved tokens per question | 4,391, about 17.5% below the original 5,323 average | 30–40% reduction with quality preserved |
+
+Groq usage was reported for all 72 HTTP attempts: 158,773 actual tokens (2,175 per question) versus 320,549 reserved. The graph executed 77 retrievals. First answer delivery averaged 18.76 s for the 50 published answers. All 73 streams completed in 18.55 s on average (P95 29.47 s). Run reservation averaged 2.76 s, summed progress writes 6.62 s per run, and final persistence 2.85 s. These spans can overlap. The earlier 30-question run had 19 strict successes, a 17.24 s mean workflow and 8.69 s mean progress writes. The question sets differ, so those differences cannot isolate an implementation effect.
+
+Eight of the 20 incorrect abstentions occurred after all annotated reference groups had reached the live prompt. Twelve had no complete group match. Eleven partial answers and three incorrect answers also had all reference groups available. Alternative passages may still support a useful answer when the exact reference is absent. One example of false acceptance was attributing another customer's specific RAM and processor minimums to a ticket that promised a list later. One false rejection withheld a documented billing-account requirement because a second matching ticket repeated it.
+
+Across published claims, 57 were supported, ten unsupported and four uncertain. Of the 20 individually rejected claims, eleven were supported and nine unsupported. Among the judged unsupported claims, ten of 19 passed. Among the judged supported claims, eleven of 68 were rejected. Twelve of the 20 individual rejections carried the mixed-ticket-attribution reason. The three invalid request-part envelopes and ten drafts left without verified claims were recorded separately. These claim-level denominators exclude unproposed facts and uncertain judgments. Independent semantic review is outstanding.
+
+The reviewed run is stored locally in `data/interim/golden-334-validation-live.jsonl` with one run-bound grade per row in `golden-334-validation-live.grades.jsonl`. The input archive and raw traces are outside Git. During diagnostics a misquoted search returned matches from an older evaluation report. Those matches were excluded from scoring. No frozen file was edited.
+
 - Search the configured document and ticket collections separately with dense, sparse and hybrid queries at K = 5. For each question with a supported claim and a known positive source, calculate the fraction of known sources recovered and the reciprocal rank of the first known source. Average over those questions. Unjudged sources can also be relevant.
 - Run normal routing, retrieval, reranking, excerpt selection and prompt construction. Use the question alone as input. Outside the application, take the source-bound reference quotes and measure which survive each stage. The stage recorder intentionally stops at the first model submission. Its diagnostic stop is excluded from provider-failure counts.
 - Count a fully matched claim group when all its annotated reference excerpts survive. This is a conservative textual coverage measure. Paraphrases, alternative evidence and evidence spanning multiple citation passages need semantic review. Tickets have no reranker in the production pipeline.
@@ -30,6 +49,10 @@ An additional development failure had applicable evidence on screen and the corr
 The immediately preceding four-question live run measured the same retrieval changes and the earlier validator. Q038 cited the dedicated Scheduler slide and named the Kubernetes Scheduler, but omitted the exact `kube-scheduler` identifier required by the prior human review. Q045 cited the Redis leasing and completion calls, but omitted waiting and termination and inferred protection from other workers. Q048 now delivered the stimulus, CPU command and replica watch command. The answer omitted the watch command after QA rejected a claim about the output. Its load generator also contained a redacted URL. Q052 returned all four requested commands, but the explanation of the Job detail fields remained incomplete. None earns full credit under the previous strict rubrics. These four are reported separately from the 73 golden validation questions.
 
 ### Retrieval decisions
+
+A development-only ticket ranking experiment compared native hybrid order with a preference for distinguishing two-word phrases shared by the question and the ticket title or customer description. Using the same five candidates for each of 118 eligible tickets, the alternative reduced correct first-place results from 50 to 44 and MRR from .555 to .526. Neither half of the development sample improved. Native ranking was retained.
+
+Development routing checks found that a question asking which shell commands to use or in what order to perform an operation could be sent exclusively to historical tickets. Coordinated objects in a single procedural question could also be split into unrelated requests. A targeted correction sent four formerly ticket-only document questions to documents and two mixed routes to documents. None of the 127 development ticket questions changed destination. On those six development questions, the number of source-matched reference excerpts delivered to a citable passage increased from 12 to 30. The four formerly ticket-only queries each gained reference evidence. An explicit historical support reply still selects tickets, and an independent secret request still receives its own classification. This change occurred after the 73-question primary run.
 
 Hybrid retrieval returned the known historical ticket on 66.5% of eligible development questions at K = 3 and 74.2% at K = 5. The application now uses five when the question explicitly asks about one historical reply and the caller leaves the limit at its default. A trial on 24 development questions gave Jina the same 12 hybrid ticket candidates. Returning its first three reduced recall from .646 to .438 and MRR from .521 to .382, adding 1.63 seconds on average. The ticket path keeps native hybrid ranking and reuses the payload from the search result.
 

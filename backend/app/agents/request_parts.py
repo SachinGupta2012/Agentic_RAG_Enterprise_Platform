@@ -31,7 +31,9 @@ _PART_BOUNDARY = re.compile(
     r"\s*([;!?]+|\.(?=\s|$)|,\s*then\b|\b(?:and|also|plus)\b)\s*", re.IGNORECASE
 )
 _COMPOUND_REQUEST = re.compile(
-    r"^(?:what|which|compare|contrast|distinguish|how|explain how)\b|\bdifference between\b", re.I
+    r"^(?:what|which|compare|contrast|distinguish|how|explain how|in (?:what|which) order|"
+    r"give|list|where|when)\b|\bdifference between\b",
+    re.I,
 )
 _INDEPENDENT_CLAUSE = re.compile(
     r"^(?:then\b|also\b|i\b|we\b|my\b|our\b|how\b|why\b|what\b|which\b|when\b|"

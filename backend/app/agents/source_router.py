@@ -59,6 +59,14 @@ def classify_retrieval_target(text: str) -> RetrievalTarget:
         return "document"
     if ticket:
         return "ticket"
+    if re.search(
+        r"\b(?:documented\s+(?:steps?|commands?|instructions?)|(?:which|what)\s+"
+        r"(?:(?:shell|CLI)\s+)?commands?|in (?:which|what) order (?:does|do|should)|"
+        r"(?:the|this) example)\b",
+        text,
+        re.I,
+    ):
+        return "document"
     if re.match(
         r"^(?:how (?:can|do|should) (?:i|we)|how to) (?:verify|validate|test|monitor|inspect|follow|measure|demonstrate)\b",
         text,
