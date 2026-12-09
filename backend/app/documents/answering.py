@@ -91,7 +91,14 @@ def evidence_passages(text: str, limit: int) -> list[EvidencePassage]:
     while start < len(text):
         end = min(start + limit, len(text))
         if end < len(text):
-            boundary = text.rfind(" ", start + limit // 2, end)
+            # A complete example or sentence can then be cited on its own.
+            tail = text[start + limit // 2 : end]
+            stops = list(re.finditer(r"(?<=[.!?])\s+|\n+|:\s+(?=[`$])", tail))
+            boundary = (
+                start + limit // 2 + stops[-1].end()
+                if stops
+                else text.rfind(" ", start + limit // 2, end)
+            )
             if boundary > start:
                 end = boundary
         excerpt = text[start:end].strip()
@@ -105,7 +112,7 @@ def example_sources(query: str, sources: list[dict[str, object]]) -> set[str]:
     """Recognize explicit named-example scope from source filenames, without domain rules."""
     normalized = " ".join(re.findall(r"[a-z0-9]+", query.casefold()))
     if not re.search(r"\b(?:example|tutorial)\b", normalized) or re.search(
-        r"\b(?:compare|contrast|versus)\b", normalized
+        r"\b(?:compare|contrast|distinguish|versus|difference|differ)\b", normalized
     ):
         return set()
     matches: set[str] = set()
@@ -117,16 +124,44 @@ def example_sources(query: str, sources: list[dict[str, object]]) -> set[str]:
     return matches
 
 
-def unsupported_selection_role(claim: str, evidence: str) -> bool:
-    """A component list alone cannot support assigning a selection responsibility."""
+def selection_subject(claim: str) -> str:
     normalized = claim.casefold().replace("\u2011", "-")
+    passive = re.search(r"\b(?:selected|chosen|assigned)\s+by\s+", normalized)
+    if passive:
+        agent = normalized[passive.end() :]
+        # An explicit appositive names the actor more precisely than "the component".
+        agent = re.split(r",\s*(?:i\.e\.,?|namely)\s+", agent)[-1]
+        agent = re.split(r"[,.;]|\s+(?:who|that|which|running|when|while|in|on|for)\b", agent)[0]
+        name = re.fullmatch(r"(?:(?:the|an?)\s+)?([\w-]+(?:\s+[\w-]+){0,3})", agent.strip())
+        if name is None:
+            return ""
+        words = name[1].split()
+    else:
+        words = _active_selection_subject(normalized)
+    if not words or words[-1] in {"it", "this", "that", "in", "when", "if"}:
+        return ""
+    if len(words) > 1 and words[-1] in {"service", "component", "process", "daemon", "module"}:
+        return words[-2]
+    return words[-1]
+
+
+def _active_selection_subject(normalized: str) -> list[str]:
     role = re.match(
-        r"^(?:(?:the|a|an)\s+)?([a-z][a-z0-9_-]*)\b[^.!?;]{0,100}?\b(?:selects?|chooses?|assigns?)\b",
+        r"^(?:(?:the|a|an)\s+)?([a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}?)"
+        r"(?:\s*,[^.!?;]{1,140}?,\s*|\s+)"
+        r"(?:(?:is|are)\s+(?:responsible for|tasked with|used to)\s+)?"
+        r"(?:select(?:s|ing)?|choos(?:e|es|ing)|assign(?:s|ing)?)\b",
         normalized,
     )
-    if role is None or role[1] in {"it", "this", "that", "in", "when", "if"}:
+    return role[1].split() if role else []
+
+
+def unsupported_selection_role(claim: str, evidence: str) -> bool:
+    """A component list alone cannot support assigning a selection responsibility."""
+    name = selection_subject(claim)
+    if not name:
         return False
-    subject = re.compile(r"\b" + re.escape(role[1]) + r"\b")
+    subject = re.compile(r"\b" + re.escape(name) + r"\b")
     action = re.compile(
         r"\b(?:select\w*|choos\w*|decid\w*|assign\w*|bind\w*|match\w*|determin\w*)\b"
     )

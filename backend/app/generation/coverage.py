@@ -11,6 +11,7 @@ class CoverageProbe:
     part: str = ""
     stages: set[str] = field(default_factory=set)
     repair_limited: bool = False
+    source: str = ""
 
     def observe(self, stage: str, text: str) -> None:
         needle = (
@@ -48,9 +49,10 @@ class CoverageProbe:
 coverage_probes: ContextVar[tuple[CoverageProbe, ...]] = ContextVar("coverage_probes", default=())
 
 
-def observe_coverage(stage: str, text: str) -> None:
+def observe_coverage(stage: str, text: str, source: str = "") -> None:
     for probe in coverage_probes.get():
-        probe.observe(stage, text)
+        if not probe.source or probe.source == source:
+            probe.observe(stage, text)
 
 
 def record_limited_repair() -> None:

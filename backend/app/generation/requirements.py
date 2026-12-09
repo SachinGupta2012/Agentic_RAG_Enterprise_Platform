@@ -65,8 +65,8 @@ def requirements(text: str) -> list[str]:
     """Keep policy parts intact; split their explicit subjects, fields or ordered steps."""
     text = text.strip(" .?!")
     comparison = re.search(
-        r"(?:^(?:compare|contrast)\s+|\bdifference(?:s)? between\s+)(.+?)\s+(?:and|with|to|versus|vs\.?)\s+(.+)$"
-        r"|^how (?:do|does) (.+?) differ from (.+)$|^(.+?)\s+(?:versus|vs\.?)\s+(.+)$",
+        r"(?:^(?:compare|contrast|distinguish)\s+|\bdifference(?:s)? between\s+)(.+?)\s+(?:and|with|to|versus|vs\.?)\s+(.+)$"
+        r"|^how (?:do|does) (.+?) differ from (.+)$|^how (?:do|does) (.+?) and (.+?) differ\b.*$|^(.+?)\s+(?:versus|vs\.?)\s+(.+)$",
         text,
         re.I,
     )

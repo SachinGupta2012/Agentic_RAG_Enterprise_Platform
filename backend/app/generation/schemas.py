@@ -66,14 +66,14 @@ class PassageClaim(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     request_part_id: str
     text: str
-    evidence: list[PassageReference]
+    evidence: list[PassageReference] = Field(min_length=1, max_length=3)
 
 
 class PassageDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     status: Literal["answered", "insufficient_evidence"]
-    claims: list[PassageClaim]
-    unanswered_request_part_ids: list[str]
+    claims: list[PassageClaim] = Field(max_length=5)
+    unanswered_request_part_ids: list[str] = Field(max_length=5)
 
 
 class ResponseResult(BaseModel):

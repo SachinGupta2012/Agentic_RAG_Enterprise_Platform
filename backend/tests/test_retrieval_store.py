@@ -157,6 +157,20 @@ def test_search_builds_hybrid_prefetch_and_maps_hits() -> None:
     assert response.hits[0].score_type == "rrf"
 
 
+def test_internal_ticket_evidence_reuses_the_search_payload():
+    from app.generation.service import ticket_evidence
+
+    client = FakeClient()
+    store = QdrantTicketStore(settings=_settings(), client=client)  # type: ignore[arg-type]
+    response, payloads = ticket_evidence(
+        store, RetrievalSearchRequest(query="portal failure", top_k=1)
+    )
+    assert (
+        payloads[response.hits[0].ticket_id]["agent_response"]
+        == "Our team is investigating the outage."
+    )
+
+
 def test_search_redacts_query_before_embedding() -> None:
     client = FakeClient()
     store = QdrantTicketStore(settings=_settings(), client=client)  # type: ignore[arg-type]

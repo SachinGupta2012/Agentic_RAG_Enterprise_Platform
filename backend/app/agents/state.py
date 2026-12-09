@@ -76,6 +76,7 @@ class WorkData(BaseModel):
     partial_part_ids: list[str] = Field(default_factory=list)
     missing_facets: dict[str, list[str]] = Field(default_factory=dict)
     claim_owners: list[str] = Field(default_factory=list)
+    recovery_term: str = ""
     clarified_part_ids: list[str] = Field(default_factory=list)
     provider: Provider
     model: str

@@ -4,7 +4,7 @@ import re
 import unicodedata
 from decimal import Decimal
 
-from app.generation.requirements import terms
+from app.generation.requirements import requirements, terms
 
 # Explicitly named targets constrain procedural and policy claims. Keep the entity
 # words in order: sharing "service", a tool, or a numeric value is insufficient.
@@ -47,6 +47,31 @@ def applicable_evidence(
     return grounding_rejection(question, claim, citations, candidate=candidate) is None
 
 
+def example_scope_quote(target: str, locator: str, excerpt: str) -> str | None:
+    """Find an explicit technology-to-example link inside a real source excerpt."""
+    words = target.split()
+    if len(words) < 3:
+        return None
+    qualifier, topic = words[0], " ".join(words[1:])
+    if f" {topic} " not in f" {_words(locator)} ":
+        return None
+    qualifiers = re.escape(qualifier)
+    topic_pattern = r"[\s_-]+".join(map(re.escape, words[1:]))
+    linked = (
+        rf"\b{qualifiers}[\s_-]+{topic_pattern}\b|"
+        rf"\b{topic_pattern}\b[ .():,-]*(?:(?:we|this example)\s+)?"
+        rf"(?:(?:will|can)\s+)?(?:uses?|using|backed by|with)\s+{qualifiers}\b"
+    )
+    for match in re.finditer(linked, excerpt, re.I):
+        if not re.search(
+            r"\b(?:not|never|unrelated|without)\b",
+            excerpt[max(0, match.start() - 32) : match.end()],
+            re.I,
+        ):
+            return match[0]
+    return None
+
+
 def grounding_rejection(
     question: str, claim: str, citations: list[tuple[str, str]], *, candidate: bool = False
 ) -> str | None:
@@ -60,6 +85,22 @@ def grounding_rejection(
         targets.add(re.sub(r"\s+(?:service|deployment|application)$", "", _words(private_name[1])))
     for match in _TARGET.finditer(query):
         name = _BOUNDARY.split(query[: match.start()])[-1].strip()
+        if re.match(r"\s+(?:named|called)\s+", query[match.end() :]):
+            explicit = re.search(
+                r"\b" + match[0] + r"\s+(?:named|called)\s+([\w.-]+)", question, re.I
+            )
+            if explicit:
+                targets.add(_words(explicit[1]))
+                continue
+        if re.search(r"\b(?:actual|ordinary|generic)$", name) and re.match(
+            r"\s+(?:records|data|workloads|resources|instances)\b", query[match.end() :]
+        ):
+            continue
+        if match[0] == "example" and re.fullmatch(
+            r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|several|some|many|any|these|those)",
+            name,
+        ):
+            continue
         if re.search(r"\b(?:managed|controlled|backed|driven|based)$", name) and re.match(
             r"\s+(?:replicas?|instances?|processes?|workers?|resources?)\b", query[match.end() :]
         ):
@@ -77,9 +118,28 @@ def grounding_rejection(
         if unresolved:
             return "unresolved_private_entity"
         return None if candidate else assertion_rejection(claim, citations)
-    comparing = re.search(r"\b(?:compare|contrast|versus|difference)\b", query)
+    comparing = re.search(r"\b(?:compare|contrast|distinguish|differ|versus|difference)\b", query)
     if comparing:
         mentioned = {t for t in targets if f" {t} " in f" {_words(claim)} "}
+        if not mentioned and not operations:
+            # Bind a claim about the other side of a comparison to its own source.
+            facets = requirements(question)
+            target_terms = set().union(*(terms(target) for target in targets))
+            for facet in facets:
+                if any(f" {t} " in f" {_words(facet)} " for t in targets):
+                    continue
+                focus = terms(facet) - set().union(*(terms(f) for f in facets if f != facet))
+                if not candidate and (target_terms - terms(facet)) & terms(claim):
+                    continue
+                if (
+                    len(focus) >= 2
+                    and citations
+                    and all(
+                        len(focus & terms(quote) & (focus if candidate else terms(claim))) >= 2
+                        for _, quote in citations
+                    )
+                ):
+                    return None if candidate else assertion_rejection(claim, citations)
         targets = mentioned or targets
     if len(operations) > 1 and not candidate:
         operations = [op for op in operations if re.search(op, claim, re.I)] or operations
@@ -90,6 +150,18 @@ def grounding_rejection(
         supported = set()
         for target in targets:
             names = {target}
+            # A compound example name may qualify a filename with a technology.
+            # Require an explicit scope quote from the same cited file and section.
+            if (
+                not operations
+                and re.search(r"\b" + re.escape(target) + r" (?:example|tutorial)\b", query)
+                and any(
+                    other.rsplit(" | position ", 1)[0] == locator.rsplit(" | position ", 1)[0]
+                    and example_scope_quote(target, other, quote)
+                    for other, quote in citations
+                )
+            ):
+                names.add(" ".join(target.split()[1:]))
             for label, alias in re.findall(
                 r"\b([\w-]+)(?:\s+(?:service|application|project))?\s*[\(,]\s*(?:also (?:known|called)(?: as)?|aka)\s+([\w-]+)",
                 locator + " " + excerpt,
@@ -204,13 +276,61 @@ _HTTP = re.compile(r"\b(GET|POST|PATCH|PUT|DELETE|HEAD)\s+(/[^\s,;`]+)", re.I)
 _COMMAND = re.compile(r"`([\w.-]+(?:\s+[^\n`]+)+)`")
 
 
+def command_markup(text: str) -> str:
+    """Give recognized CLI lines in Markdown fences the same checks as inline commands."""
+
+    def replace_block(match: re.Match[str]) -> str:
+        lines = match[1].strip().splitlines()
+        marked = []
+        for line in lines:
+            command = line.strip().removeprefix("$ ").strip()
+            if re.match(r"^(?:kubectl|helm|databricks|git|docker)\s+", command):
+                marked.append(f"`{command}`")
+            else:
+                marked.append(line)
+        return "\n".join(marked)
+
+    return re.sub(
+        r"```(?:bash|sh|shell|console|powershell)?[ \t]*\r?\n?([^`]*?)```",
+        replace_block,
+        text,
+        flags=re.I,
+    )
+
+
 def normalized(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).replace("\u2011", "-").replace("\u2010", "-")
     return " ".join(text.split())
 
 
+def supported_command(
+    question: str, claim: str, citations: list[tuple[str, str]]
+) -> tuple[str, int] | None:
+    """Keep a documented read-only invocation when its separate output assertion fails."""
+    if not re.search(
+        r"\b(?:how|command|check|view|inspect|retrieve|monitor|list|show)\b", question, re.I
+    ):
+        return None
+    for command in _COMMAND.findall(command_markup(claim)):
+        if not re.fullmatch(
+            r"(?:kubectl|helm|git|docker|databricks) (?:[\w-]+ )?(?:get|logs|describe|inspect|show|list|status) [\w./ =<>:-]+",
+            command,
+        ) or re.search(r"\b(?:secret|secrets|credentials?|tokens?|passwords?)\b", command, re.I):
+            continue
+        fact = f"The documented example uses `{command}`."
+        for index, (locator, quote) in enumerate(citations):
+            if re.search(r"\b(?:avoid|never|do not|must not|deprecated)\b", quote, re.I):
+                continue
+            if (
+                technical_rejection(fact, quote) is None
+                and grounding_rejection(question, fact, [(locator, quote)]) is None
+            ):
+                return fact, index
+    return None
+
+
 def technical_rejection(claim: str, quotes: str) -> str | None:
-    claim, quotes = normalized(claim), normalized(quotes)
+    claim, quotes = normalized(command_markup(claim)), normalized(quotes)
     if unsupported_guarantee(claim, quotes):
         return "unsupported_guarantee"
     # These ordinary prose abbreviations have the same shape as dotted field names.

@@ -31,7 +31,7 @@ _PART_BOUNDARY = re.compile(
     r"\s*([;!?]+|\.(?=\s|$)|,\s*then\b|\b(?:and|also|plus)\b)\s*", re.IGNORECASE
 )
 _COMPOUND_REQUEST = re.compile(
-    r"^(?:compare|contrast|how|explain how)\b|\bdifference between\b", re.I
+    r"^(?:what|which|compare|contrast|distinguish|how|explain how)\b|\bdifference between\b", re.I
 )
 _INDEPENDENT_CLAUSE = re.compile(
     r"^(?:then\b|also\b|i\b|we\b|my\b|our\b|how\b|why\b|what\b|which\b|when\b|"
@@ -150,8 +150,15 @@ def partition_request(query: str) -> list[RequestPart]:
             continue
         if (
             clauses
-            and separator.casefold() == "and"
-            and _COMPOUND_REQUEST.search(clauses[-1])
+            and (
+                (separator.casefold() == "and" and _COMPOUND_REQUEST.search(clauses[-1]))
+                or (
+                    separator.casefold() == "and"
+                    and re.search(r"\b(?:after|before|while)\b", clauses[-1], re.I)
+                    and re.match(r"^[\w-]+ing\b", fragment, re.I)
+                )
+                or (separator == "Plus" and re.search(r"\b[A-Z][\w-]*$", clauses[-1]))
+            )
             and not _INDEPENDENT_CLAUSE.match(fragment)
             and not _SECRET.search(fragment)
             and _classification(fragment)[1] is None
@@ -160,6 +167,18 @@ def partition_request(query: str) -> list[RequestPart]:
             clauses[-1] += " " + separator + " " + fragment
         else:
             clauses.append(fragment)
+    if (
+        len(clauses) >= 2
+        and not re.match(
+            r"^(?:how|what|why|which|when|where|can|please|show|tell|give|explain)\b",
+            clauses[0],
+            re.I,
+        )
+        and re.search(r"\b(?:still|after|already|previously)\b", clauses[0], re.I)
+        and re.match(r"^(?:what|which|why|how)\b", clauses[1], re.I)
+        and all(_classification(text)[1] is None for text in clauses[:2])
+    ):
+        clauses[:2] = [f"{clauses[0]}. {clauses[1]}"]
     if not clauses:
         clauses = [query.strip()]
     parts: list[RequestPart] = []

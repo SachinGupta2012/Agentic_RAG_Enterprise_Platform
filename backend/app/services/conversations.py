@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -64,7 +65,33 @@ def result_snapshot(result: OrchestrationResult) -> tuple[dict, list[dict]]:
                     citations.append(snapshot)
         payload["response"]["sources"] = citations
     # Model/type roundtrip ensures all nested values are JSON-safe and redacted.
-    return json.loads(json.dumps(redact(payload))), json.loads(json.dumps(redact(citations)))
+    saved = json.loads(json.dumps(redact(payload)))
+    saved_citations = json.loads(json.dumps(redact(citations)))
+    saved["run_id"] = str(UUID(result.run_id)) if _uuid(result.run_id) else saved["run_id"]
+    if result.response:
+        trusted = {
+            item["source_record_id"] for item in citations if _uuid(item["source_record_id"])
+        }
+        # Some UUIDs contain digit groups shaped like phone numbers. Preserve only
+        # server-issued citation markers, while redacting ordinary answer text.
+        if trusted:
+            marker = "(" + "|".join(re.escape("[" + key + "]") for key in sorted(trusted)) + ")"
+            saved["response"]["answer"] = "".join(
+                part if i % 2 else redact_pii(part)[0]
+                for i, part in enumerate(re.split(marker, result.response.answer))
+            )
+        for clean, original in zip(saved_citations, citations, strict=True):
+            if original["source_record_id"] in trusted:
+                clean["source_record_id"] = original["source_record_id"]
+        saved["response"]["sources"] = saved_citations
+    return saved, saved_citations
+
+
+def _uuid(value: str) -> bool:
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
 
 
 class ConversationService:
@@ -457,11 +484,9 @@ class ConversationService:
                 conversation_id=identity,
                 sequence=conversation.next_sequence,
                 role="assistant",
-                content=redact_pii(
-                    result.response.answer
-                    if result.response
-                    else (result.handoff_summary or result.reason)
-                )[0],
+                content=payload["response"]["answer"]
+                if result.response
+                else (payload.get("handoff_summary") or payload["reason"]),
                 created_at=now(),
             )
             conversation.next_sequence += 1

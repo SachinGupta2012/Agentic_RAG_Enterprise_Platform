@@ -48,7 +48,13 @@ def scoped_case_ids(path):
 
 
 async def run(
-    output, limit, scope_replay=None, probes_path=None, supplied_cases=None, observe=None
+    output,
+    limit,
+    scope_replay=None,
+    probes_path=None,
+    supplied_cases=None,
+    observe=None,
+    resume_supplied=False,
 ):
     settings = get_generation_settings()
     if settings.provider != "groq" or not get_settings().persistence_enabled:
@@ -69,9 +75,16 @@ async def run(
             if r["id"] not in complete
         ]
     else:
+        if resume_supplied and (
+            not output.resolve().is_relative_to(ROOT.parents[2] / "data" / "interim")
+            or not output.with_suffix(".manifest.json").exists()
+        ):
+            raise ValueError("Resume requires a matching manifest under data/interim")
         if (
-            output.exists()
-            or output.with_suffix(".manifest.json").exists()
+            (
+                not resume_supplied
+                and (output.exists() or output.with_suffix(".manifest.json").exists())
+            )
             or scope_replay
             or probes_path
         ):
@@ -110,6 +123,15 @@ async def run(
     else:
         with manifest_path.open("x") as f:
             json.dump(manifest, f, indent=2)
+    if resume_supplied and output.exists():
+        completed = [r["id"] for r in rows(output)]
+        if len(completed) != len(set(completed)) or completed != [
+            r["id"] for r in cases[: len(completed)]
+        ]:
+            raise ValueError("Saved submissions are not an ordered prefix of the frozen run")
+        cases = cases[len(completed) :]
+        if not cases:
+            return
     trace = []
     definitions = rows(probes_path) if probes_path else []
     probes = []

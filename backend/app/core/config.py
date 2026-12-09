@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     # Retrieval behaviour.
     retrieval_default_mode: Literal["dense", "sparse", "hybrid"] = "hybrid"
     retrieval_prefetch_limit: int = 50
+    historical_ticket_top_k: int = Field(default=5, ge=1, le=5)
     retrieval_rrf_k: int = Field(default=60, ge=1)
     retrieval_timeout_seconds: int = 60
     retrieval_batch_size: int = 64

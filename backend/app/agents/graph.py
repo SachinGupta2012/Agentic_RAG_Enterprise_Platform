@@ -29,7 +29,7 @@ from app.agents.request_parts import (
     required_notices,
     supported_query,
 )
-from app.agents.source_router import route_request_parts
+from app.agents.source_router import route_request_parts, single_ticket_request
 from app.agents.state import (
     Event,
     Node,
@@ -41,7 +41,7 @@ from app.agents.state import (
     WorkflowState,
     merge_events,
 )
-from app.core.config import get_document_settings
+from app.core.config import get_document_settings, get_settings
 from app.core.io_budget import BudgetExceeded, RunBudget, active_budget
 from app.documents.reranking import RerankerError
 from app.documents.retrieval import DocumentRetriever, FacetSearchRequest
@@ -60,6 +60,7 @@ from app.generation.service import (
     TicketStore,
     bound_sources,
     generation_context,
+    ticket_evidence,
 )
 from app.observability import async_span, error, fields
 from app.providers.chat import ProviderError, ProviderNotConfigured, ProviderRateLimited
@@ -233,19 +234,20 @@ def refined_query(query: str) -> str:
 def _ticket_evidence(
     data: WorkData, context: RunContext
 ) -> tuple[list[EvidenceSource], dict[str, int], str, str]:
-    result = context.store.search(
+    depth = data.request.top_k
+    if "top_k" not in data.request.model_fields_set and single_ticket_request(data.query):
+        depth = max(depth, get_settings().historical_ticket_top_k)
+    result, payloads = ticket_evidence(
+        context.store,
         RetrievalSearchRequest(
             query=data.query,
-            top_k=data.request.top_k,
+            top_k=depth,
             mode=data.request.mode,
             prefetch_limit=data.request.prefetch_limit,
             filters=context.filters.model_copy(deep=True),
-        )
+        ),
     )
     context.budget.remaining()
-    payloads = (
-        context.store.fetch_payloads([hit.ticket_id for hit in result.hits]) if result.hits else {}
-    )
     sources = [
         EvidenceSource(
             source_id="",
@@ -295,6 +297,25 @@ def _document_evidence(
     # Share the existing prompt budget across more source sections. Explicit caller
     # limits and collection ownership still apply.
     window = min(1500, available // max(1, len(result.ranked)) - 260)
+    # An executable test can span setup, stimulus and observation. Borrow space
+    # from other excerpts within the same allocation when this is the request.
+    windows = [max(180, window)] * len(result.ranked)
+    if len(windows) > 1 and "generate the test stimulus" in facets:
+        for i, item in enumerate(result.ranked):
+            if re.search(
+                r"\b(?:test(?:ing|s)?|verif(?:y|ication)|validation)\b",
+                item.candidate.section,
+                re.I,
+            ) and re.search(r"\$\s+[a-z]\w*", item.candidate.text):
+                borrow = min(1500, len(item.candidate.text)) - windows[i]
+                for j in reversed(range(len(windows))):
+                    if i == j or borrow <= 0:
+                        continue
+                    amount = min(borrow, max(0, windows[j] - 180))
+                    windows[j] -= amount
+                    windows[i] += amount
+                    borrow -= amount
+                break
     texts = [r.candidate.section + " " + r.candidate.text for r in result.ranked]
     focus: dict[int, list[str]] = {}
     for facet in facets:
@@ -302,13 +323,14 @@ def _document_evidence(
             focus.setdefault(best, []).append(facet)
     for index, ranked in enumerate(result.ranked, 1):
         candidate = ranked.candidate
-        observe_coverage("candidate", candidate.text)
+        observe_coverage("candidate", candidate.text, candidate.source)
         excerpt = document_window(
-            candidate.text, data.query, max(180, window), focus.get(index - 1, facets)
+            candidate.text, data.query, windows[index - 1], focus.get(index - 1, facets)
         )
         identity = (candidate.source, " ".join(excerpt.split()))
         if identity in seen:
             continue
+        observe_coverage("excerpt", excerpt, candidate.source)
         seen.add(identity)
         citation_id = f"DOC:{candidate.chunk_id[:12]}"
         ranks[citation_id] = index
@@ -331,27 +353,58 @@ def document_window(text: str, query: str, budget: int, facets: list[str] | None
     limit = min(1500, budget)
     if len(text) <= limit:
         return text
-    query_terms = {
-        term for term in re.findall(r"[\w.-]+", query.casefold()) if len(term) > 2 or term.isdigit()
-    }
+    query_terms = terms(query)
+    mechanism = re.search(
+        r"\b(?:coordinate|coordination|synchronize|synchronization|acquire|acknowledge|release|terminate|termination|control flow)\b",
+        query,
+        re.I,
+    )
+    procedural = re.search(
+        r"\b(?:how|steps?|commands?|operands?|procedure|execute|verify|test|configuration|values?)\b",
+        query,
+        re.I,
+    )
     starts = [0, *(m.end() for m in re.finditer(r"\s+", text))]
-    best_score = (-1, -1)
-    best = text[:limit]
+    windows = []
     next_start = 0
     facet_words = [terms(f) for f in (facets or [])]
     for start in starts:
         if start and start < next_start:
             continue
         window = text[start : start + limit]
-        words = terms(window) if facets else set()
-        score = (
-            sum(len(topic & words) for topic in facet_words),
-            len(query_terms.intersection(re.findall(r"[\w.-]+", window.casefold()))),
-        )
-        if score > best_score:
-            best_score, best = score, window
+        if start + limit < len(text) and not text[start + limit].isspace():
+            cut = max((m.start() for m in re.finditer(r"\s+", window)), default=0)
+            if cut:
+                window = window[:cut]
+        windows.append((window, terms(window)))
         next_start = start + limit // 4
-    return best
+    # Labels in configuration and code often spell concepts as one identifier.
+    # Weight a matching word less if it appears in every competing window.
+    vocabulary = query_terms.union(*facet_words)
+    weights = {w: 1 / max(1, sum(w in words for _, words in windows)) for w in vocabulary}
+
+    def score(item: tuple[str, set[str]]) -> tuple[float, int, float]:
+        window, words = item
+        covered = sum(sum(weights[w] for w in sorted(focus & words)) for focus in facet_words)
+        relevance = sum(weights[w] for w in sorted(query_terms & words))
+        if (
+            procedural
+            and relevance
+            and re.search(
+                r"\b\w+[.]\w+\(|(?:^|\s)--?[a-zA-Z][\w-]*|\b[\w.-]+:\s*[\w./-]+|\$\s+\w+", window
+            )
+        ):
+            relevance *= 1.25
+        operations = 0
+        if "generate the test stimulus" in (facets or []):
+            operations = len(set(re.findall(r"\$\s+([\w.-]+\s+[\w.-]+)", window)))
+        elif mechanism and re.search(r"\b(?:while|if|for|until)\b", window):
+            # Executable control flow can express a mechanism even when code
+            # uses short identifiers instead of the wording in the question.
+            operations = min(4, len(set(re.findall(r"\b\w+\.([A-Za-z_]\w*)\(", window))))
+        return covered, operations, relevance
+
+    return max(windows, key=score)[0]
 
 
 def prioritize_parts(parts: list[str], sources: list[EvidenceSource]) -> list[EvidenceSource]:
@@ -379,7 +432,8 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
         if source_target == "ticket":
             found, found_ranks, mode, collection = _ticket_evidence(data, context)
             for source in found:
-                observe_coverage("candidate", source.resolution)
+                observe_coverage("candidate", source.resolution, source.ticket_id)
+                observe_coverage("excerpt", source.resolution, source.ticket_id)
         else:
             found, found_ranks, mode, collection = _document_evidence(data, context)
         sources.extend(found)
@@ -473,6 +527,8 @@ def investigation(data: WorkData, context: RunContext) -> WorkData:
         )
     # Only remove conversational boilerplate; never invent facts or relax filters.
     refined = refined_query(data.query)
+    if data.retrieval_target == "document" and data.reason == "qa_rejected" and data.recovery_term:
+        refined = (refined + " " + data.recovery_term)[:2000]
     if (
         refined.casefold() != data.query.casefold()
         and len(refined) >= 3
@@ -539,6 +595,7 @@ def resolution(data: WorkData, context: RunContext) -> WorkData:
         partial_part_ids=sorted(generated.partial_part_ids),
         missing_facets=generated.missing_facets,
         claim_owners=list(generated.claim_owners),
+        recovery_term=generated.recovery_term,
         clarified_part_ids=sorted(generated.unanswered_part_ids),
         next_node=target,
         reason="qa_rejected"

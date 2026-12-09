@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from app.documents.reranking import RankedCandidate, mmr_select
 from app.documents.schemas import DocumentHit, DocumentSearchRequest, DocumentSearchResponse
 from app.documents.store import QdrantDocumentStore
 from app.generation.coverage import coverage_probes, observe_coverage
-from app.generation.requirements import documented_steps, representatives
+from app.generation.requirements import documented_steps, representatives, terms
 from app.observability import fields, span
 from app.retrieval.pii import redact_pii
 
@@ -43,6 +44,30 @@ class FacetSearchRequest(DocumentSearchRequest):
     """Internal query; the public search endpoint continues to use DocumentSearchRequest."""
 
     facets: tuple[str, ...]
+
+
+def _responsibility_section(query: str, candidates: Sequence[DocumentCandidate]) -> str:
+    """Prefer a component's own description when it explicitly performs the requested action."""
+    request = re.search(
+        r"\b(?:which|what|who)\b[^?]{0,100}?\b(?:selects?|chooses?|assigns?)\s+(.+)", query, re.I
+    )
+    if not request:
+        return ""
+    objects = terms(request[1])
+    for item in candidates:
+        heading = item.section.strip()
+        if not re.fullmatch(r"[\w-]+(?: [\w-]+){0,2}", heading) or not re.search(
+            r"\b" + re.escape(heading) + r"\b", item.text[:160], re.I
+        ):
+            continue
+        for match in re.finditer(
+            r"\b(?:selects?|chooses?|assigns?|finds? (?:an? )?(?:suitable|matching|available))\s+([^.;!?]{1,90})",
+            item.text,
+            re.I,
+        ):
+            if terms(match[1]) & objects:
+                return item.chunk_id
+    return ""
 
 
 class DocumentRetriever:
@@ -77,9 +102,19 @@ class DocumentRetriever:
             if isinstance(request, FacetSearchRequest)
             else ()
         )
+        responsibility = (
+            _responsibility_section(query, retrieved)
+            if isinstance(request, FacetSearchRequest) and not facets
+            else ""
+        )
         if coverage_probes.get():
             for item in retrieved:
-                observe_coverage("fused", item.text)
+                observe_coverage("fused", item.text, item.source)
+        if responsibility:
+            leading = next(c for c in retrieved if c.chunk_id == responsibility)
+            diversified = ([leading] + [c for c in diversified if c.chunk_id != responsibility])[
+                : len(diversified)
+            ]
         if facets:
             evidence = [f"{c.section} {c.title} {c.text}" for c in retrieved]
             pinned = [retrieved[i] for i in representatives(facets, evidence)[: request.top_k]]
@@ -90,11 +125,13 @@ class DocumentRetriever:
         fields(candidates=len(retrieved))
         if coverage_probes.get():
             for item in diversified:
-                observe_coverage("mmr", item.text)
+                observe_coverage("mmr", item.text, item.source)
         with span("retrieval.rerank"):
             fields(candidates=len(diversified))
             ranked = self.reranker.rerank(
-                query, diversified, top_n=len(diversified) if facets else request.top_k
+                query,
+                diversified,
+                top_n=len(diversified) if facets or responsibility else request.top_k,
             )
             if facets:
                 # Use one reranker call on the same candidates. Reserve slots before
@@ -105,6 +142,10 @@ class DocumentRetriever:
                 indices = representatives(facets, texts)
                 order = indices + [i for i in range(len(ranked)) if i not in indices]
                 ranked = [ranked[i] for i in order[: request.top_k]]
+            elif responsibility:
+                ranked = sorted(ranked, key=lambda r: r.candidate.chunk_id != responsibility)[
+                    : request.top_k
+                ]
             fields(hits=len(ranked))
         return DocumentRetrievalResult(
             query=query,

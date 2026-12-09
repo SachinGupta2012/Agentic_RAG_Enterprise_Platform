@@ -16,6 +16,9 @@ TICKET_SIGNALS = (
     r"\bcustomer (?:said|reported|asked|complained)\b",
     r"\bagent (?:said|replied|responded|recommended)\b",
     r"\bhistorical (?:ticket|case|response)\b",
+    r"\b(?:reply|replies|correspondence)\b",
+    r"\b(?:support|agent|customer|historical)\b.{0,55}\b(?:incident|inquiry|response)\b",
+    r"\b(?:historical (?:support|product)|(?:did|by) support|support (?:requested|suggested|recommended))\b",
 )
 DOCUMENT_SIGNALS = (
     r"\bmanual\b",
@@ -25,11 +28,24 @@ DOCUMENT_SIGNALS = (
     r"\bdocumentation\b",
     r"\bdocument\b",
     r"\bguide\b",
+    r"\b(?:walkthrough|presentation|slides|manuals|appendix|chapter)\b",
+    r"\b(?:in|from|does) the [\w -]{1,50} (?:example|tutorial|manifest)\b",
     r"\bsection\s+[\w.-]+\b",
     r"\bpage\s+\d+\b",
     r"\bslide\s+\d+\b",
     r"\b(?:pdf|docx|pptx|html|txt)\b",
 )
+
+
+def single_ticket_request(text: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:reply|did support|historical\b.{0,65}\b(?:case|incident|ticket))\b", text, re.I
+        )
+        and not re.search(
+            r"\b(?:compare|contrast|across (?:tickets|cases)|replies|both cases)\b", text, re.I
+        )
+    )
 
 
 def classify_retrieval_target(text: str) -> RetrievalTarget:
@@ -59,15 +75,17 @@ def classify_retrieval_target(text: str) -> RetrievalTarget:
     # "I cannot sign in"). Use linguistic and identifier shapes across domains.
     personal = re.search(r"\b(?:my|our|mine|i (?:can't|cannot|couldn't|lost))\b", text, re.I)
     conceptual = re.match(
-        r"\s*(?:compare|contrast|describe|explain|why (?:does|did|can)|"
+        r"\s*(?:compare|contrast|distinguish|describe|explain|why (?:does|did|can)|"
         r"(?:what|which)\b.{0,70}?\b(?:is|are|can|does|do)|how (?:does|do .+ differ))\b",
         text,
         re.I,
     )
-    technical = re.search(r"\b(?:[A-Z]{2,}|[a-z]+[-_.][a-z]+|[a-z]+[A-Z]\w+)\b", text)
+    technical = re.search(r"\b(?:[A-Z]{2,}|[a-z]+[-_.][a-z]+|[A-Z]?[a-z]+[A-Z]\w+)\b", text)
     named_procedure = re.search(r"\b(?:[A-Z][a-z]{2,}|[A-Z]{2,})\b", text.strip().partition(" ")[2])
     procedural = re.match(
-        r"\s*(?:how|what|which|why|does|can|give|show|list|describe|compare|explain)\b", text, re.I
+        r"\s*(?:how|what|which|why|where|when|does|can|are|is|in what|from which|give|show|list|describe|compare|explain)\b",
+        text,
+        re.I,
     )
     if not personal and (conceptual or (procedural and (technical or named_procedure))):
         return "document"

@@ -421,6 +421,20 @@ class QdrantTicketStore:
     @span("retrieval.ticket")
     def search(self, request: RetrievalSearchRequest) -> RetrievalSearchResponse:
         """Run dense, sparse, or hybrid retrieval depending on the request mode."""
+        return self._search(request, None)
+
+    @span("retrieval.ticket")
+    def search_with_payloads(
+        self, request: RetrievalSearchRequest
+    ) -> tuple[RetrievalSearchResponse, dict[str, dict[str, Any]]]:
+        """Reuse payloads already returned by Qdrant when building cited answers."""
+        payloads: dict[str, dict[str, Any]] = {}
+        result = self._search(request, payloads)
+        return result, payloads
+
+    def _search(
+        self, request: RetrievalSearchRequest, payloads: dict[str, dict[str, Any]] | None
+    ) -> RetrievalSearchResponse:
 
         fields(mode=request.mode)
         query, query_counts = redact_pii(request.query)
@@ -451,6 +465,8 @@ class QdrantTicketStore:
 
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
         hits = [self._to_hit(point, score_type) for point in points]
+        if payloads is not None:
+            payloads.update((str(point.id), dict(point.payload or {})) for point in points)
         fields(hits=len(hits))
         warnings: list[str] = []
         if query_counts.total:

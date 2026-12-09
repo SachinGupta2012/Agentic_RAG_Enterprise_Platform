@@ -155,6 +155,13 @@ def test_snapshot_excludes_full_sources_and_redacts() -> None:
     assert "full context" not in str(snapshot)
     assert "private@example.com" not in str(snapshot)
     assert citations[0]["quote"] == "Use the status command."
+    record_id = "aaaaaaaa-1234-5678-9012-bbbbbbbbbbbb"
+    response.sources[0].ticket_id = record_id
+    response.answer = f"Use the status command. [{record_id}] Contact private@example.com."
+    snapshot, citations = result_snapshot(completed)
+    assert record_id == citations[0]["source_record_id"]
+    assert f"[{record_id}]" in snapshot["response"]["answer"]
+    assert "private@example.com" not in str(snapshot)
 
 
 def test_storage_failure_is_sanitized(monkeypatch: pytest.MonkeyPatch) -> None:

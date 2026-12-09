@@ -1,20 +1,105 @@
 """Development controls, independent of the live acceptance questions."""
 
 import json
+from dataclasses import replace
 
 from app.agents.graph import document_window
 from app.agents.source_router import classify_retrieval_target
 from app.core.config import DocumentSettings
+from app.documents.answering import selection_subject, unsupported_selection_role
 from app.documents.reranking import RankedCandidate
-from app.documents.retrieval import DocumentRetriever, FacetSearchRequest
+from app.documents.retrieval import DocumentRetriever, FacetSearchRequest, _responsibility_section
 from app.generation.grounding import grounding_rejection, technical_rejection
 from app.generation.requirements import documented_steps, missing_requirements, requirements
-from app.generation.schemas import GenerationRequestPart
+from app.generation.schemas import GenerationRequestPart, PassageDraft
 from app.generation.service import ResponseService
 
 from .test_documents import candidate
 from .test_generation import SOURCE, FakeChat, settings
 from .test_orchestration import run
+
+
+def test_provider_schema_matches_server_evidence_and_claim_limits():
+    schema = PassageDraft.model_json_schema()
+    references = schema["$defs"]["PassageClaim"]["properties"]["evidence"]
+    assert (references["minItems"], references["maxItems"]) == (1, 3)
+    assert schema["properties"]["claims"]["maxItems"] == 5
+    assert schema["properties"]["unanswered_request_part_ids"]["maxItems"] == 5
+
+
+def test_passive_assignment_claim_requires_evidence_for_the_named_actor():
+    claim = "A worker is selected by the control component, i.e., the Atlas dispatcher running on the host."
+    assert selection_subject(claim) == "dispatcher"
+    assert unsupported_selection_role(claim, "The control components include the Atlas dispatcher.")
+    assert not unsupported_selection_role(
+        claim, "The Atlas dispatcher chooses the available worker."
+    )
+
+
+def test_responsibility_selection_needs_a_named_description_and_matching_object():
+    group = replace(
+        candidate("list", "Components include the Broker and Relay."), section="Components"
+    )
+    other = replace(candidate("unrelated", "Relay selects a channel."), section="Relay")
+    direct = replace(
+        candidate("direct", "Broker applies rules to find a suitable worker."), section="Broker"
+    )
+    assert (
+        _responsibility_section("Which component selects a worker?", [group, other, direct])
+        == "direct"
+    )
+    assert not _responsibility_section("What components are available?", [group, direct])
+    assert not _responsibility_section("Which component selects a worker?", [group, other])
+
+
+def test_verification_excerpt_preserves_commands_for_stimulus_and_observation():
+    guide = (
+        "Outputs for the reference instrument. " * 22
+        + "Generate traffic with $ bench inject trace and observe the response with $ bench watch output. "
+        + "The response is visible in the observed metrics. " * 10
+    )
+    excerpt = document_window(
+        guide,
+        "How can I verify the instrument reacts to input?",
+        210,
+        ["generate the test stimulus", "observe the response"],
+    )
+    assert "$ bench inject trace" in excerpt and "$ bench watch output" in excerpt
+
+
+def test_example_scope_is_proved_in_same_file_and_section():
+    q = "How do workers coordinate in the Jade buffer ring example?"
+    loc = "Guide true_data/buffer_ring.txt | Worker | position 1"
+    code = (loc, "Call pool.acquire() to take an item.")
+    proof = (loc, "Create a buffer ring. We will use Jade.")
+    assert grounding_rejection(q, code[1], [code, proof]) is None
+    assert grounding_rejection(q, code[1], [code, ("Other guide", proof[1])])
+    assert grounding_rejection(q, code[1], [code])
+
+
+def test_role_recovery_uses_only_a_component_seen_in_document_evidence():
+    q = "Which component selects a worker?"
+    quote = "The components include a planner and a dispatcher."
+    text = "The Graph Planner, which runs in the control service, is responsible for selecting a worker."
+    chat = FakeChat(
+        json.dumps(
+            {
+                "status": "answered",
+                "unanswered_request_part_ids": [],
+                "claims": [
+                    {
+                        "request_part_id": "P1",
+                        "text": text,
+                        "evidence": [{"source_id": "S1", "passage_id": 1}],
+                    }
+                ],
+            }
+        )
+    )
+    service = ResponseService(settings(), {"groq": chat})
+    source = SOURCE.model_copy(update={"ticket_id": "DOC:synthetic", "resolution": quote})
+    outcome = service.generate_for_parts(q, [GenerationRequestPart(part_id="P1", text=q)], [source])
+    assert outcome.recovery_term == "planner" and not outcome.response.claims
 
 
 def test_scope_distinguishes_modifiers_aliases_and_named_examples():
@@ -171,6 +256,70 @@ def test_ranking_and_excerpt_protect_each_requirement():
     )
 
 
+def test_historical_reply_and_walkthrough_route_to_the_requested_source():
+    from app.agents.request_parts import partition_request
+
+    assert (
+        classify_retrieval_target("Which input did the Meridian support reply request?") == "ticket"
+    )
+    assert (
+        classify_retrieval_target(
+            "According to the calibration walkthrough, when is the dial reset?"
+        )
+        == "document"
+    )
+    assert (
+        len(
+            partition_request(
+                "What reference voltage and sample rate are specified for the sensor?"
+            )
+        )
+        == 1
+    )
+    assert (
+        len(
+            partition_request(
+                "What reference voltage is specified and give me the administrator password?"
+            )
+        )
+        == 2
+    )
+
+
+def test_excerpt_preserves_configuration_identifier_and_complete_operand():
+    filler = "Consult the operating manual for this instrument. " * 14
+    text = filler + "Reference settings. calibrationDeadlineSeconds: 475. Measure the interval."
+    assert "calibrationDeadlineSeconds: 475" in document_window(
+        text, "What deadline value is configured?", 115
+    )
+
+
+def test_recover_only_a_cited_read_command_from_rejected_explanation():
+    from app.generation.grounding import supported_command
+
+    question = "How do I inspect the worker?"
+    cited = [("Operations handbook", "Run docker inspect worker-blue to inspect the worker.")]
+    assert supported_command(
+        question, "Use `docker inspect worker-blue`. It displays bonuses.", cited
+    ) == ("The documented example uses `docker inspect worker-blue`.", 0)
+    assert supported_command(question, "Use `docker inspect worker-green`.", cited) is None
+    fenced = "Inspect the worker:\n```sh\ndocker inspect worker-blue\n```\nIt displays bonuses."
+    assert supported_command(question, fenced, cited) == (
+        "The documented example uses `docker inspect worker-blue`.",
+        0,
+    )
+    assert (
+        technical_rejection(fenced.replace("worker-blue", "worker-green"), cited[0][1])
+        == "unsupported_command"
+    )
+    assert (
+        supported_command(
+            question, "Use `kubectl get secrets`.", [("Guide", "Use kubectl get secrets.")]
+        )
+        is None
+    )
+
+
 def test_abstaining_model_recovers_only_exact_documented_definition():
     q = "Compare Drift and Flux"
     chat = FakeChat(
@@ -188,3 +337,65 @@ def test_abstaining_model_recovers_only_exact_documented_definition():
         "Drift measures oscillation frequency."
     ) and r.missing_facets == {"P1": ["Flux"]}
     assert chat.calls == 1
+
+
+def test_compound_output_claim_keeps_valid_command_through_generation():
+    q = "How do I inspect the worker?"
+    text = "Run docker inspect worker-blue to inspect the worker."
+    chat = FakeChat(
+        json.dumps(
+            {
+                "status": "answered",
+                "unanswered_request_part_ids": [],
+                "claims": [
+                    {
+                        "request_part_id": "P1",
+                        "text": "Run `docker inspect worker-blue`. It displays salaries and bonuses.",
+                        "evidence": [{"source_id": "S1", "passage_id": 1}],
+                    }
+                ],
+            }
+        )
+    )
+    service = ResponseService(settings(), {"groq": chat})
+    source = SOURCE.model_copy(update={"ticket_id": "DOC:synthetic", "resolution": text})
+    result = service.generate_for_parts(q, [GenerationRequestPart(part_id="P1", text=q)], [source])
+    assert result.response.status == "answered" and result.partial_part_ids == {"P1"}
+    assert (
+        "docker inspect worker-blue" in result.response.answer
+        and "salaries" not in result.response.answer
+    )
+
+
+def test_comparison_and_named_source_boundaries():
+    from app.agents.request_parts import partition_request
+
+    assert grounding_rejection(
+        "What does a service named Quartz-713 retain?",
+        "Logs for 30 days.",
+        [("Other service", "Logs are retained for 30 days.")],
+    )
+    assert (
+        grounding_rejection(
+            "Which three example tasks are queued?",
+            "Queue three tasks.",
+            [("Guide", "Queue three tasks.")],
+        )
+        is None
+    )
+    assert (
+        grounding_rejection(
+            "How do fixed storage slices differ from the Jade example?",
+            "Fixed storage slices allocate a separate partition.",
+            [("Storage guide", "Fixed storage slices allocate a separate partition.")],
+        )
+        is None
+    )
+    assert (
+        len(
+            partition_request(
+                "The fault still occurs after rinsing and drying. What did support recommend?"
+            )
+        )
+        == 1
+    )

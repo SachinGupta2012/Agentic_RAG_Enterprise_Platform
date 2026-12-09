@@ -14,11 +14,22 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from app.agents.request_parts import partition_request, required_notices, supported_query
+from app.agents.source_router import single_ticket_request
 from app.core.config import get_document_settings, get_settings
-from app.documents.answering import evidence_passages, example_sources, unsupported_selection_role
+from app.documents.answering import (
+    evidence_passages,
+    example_sources,
+    selection_subject,
+    unsupported_selection_role,
+)
 from app.generation.config import GenerationSettings, Provider
-from app.generation.coverage import observe_coverage
-from app.generation.grounding import applicable_evidence, grounding_rejection, technical_rejection
+from app.generation.coverage import coverage_probes, observe_coverage
+from app.generation.grounding import (
+    applicable_evidence,
+    grounding_rejection,
+    supported_command,
+    technical_rejection,
+)
 from app.generation.requirements import (
     documented_steps,
     explicit_definition,
@@ -26,6 +37,7 @@ from app.generation.requirements import (
     requirements,
 )
 from app.generation.schemas import (
+    EvidenceQuote,
     EvidenceSource,
     GeneratedPayload,
     GenerationRequestPart,
@@ -40,12 +52,21 @@ from app.generation.schemas import (
 from app.providers.chat import ChatBackend, HTTPChatClient, ProviderNotConfigured
 from app.retrieval.pii import redact_pii
 from app.retrieval.schemas import RetrievalSearchRequest, RetrievalSearchResponse
+from app.retrieval.store import QdrantTicketStore
 
 PROMPT_VERSION = "response-v2"
-PART_PROMPT_VERSION = "response-parts-v5"
+PART_PROMPT_VERSION = "response-parts-v6"
 # Offline, explicitly scoped diagnostics. Never enabled by a request parameter.
 review_trace: ContextVar[list[dict[str, Any]] | None] = ContextVar("review_trace", default=None)
 PASSAGE_PROMPT = """Answer the request parts with claims supported by the supplied passages.
+For ticket questions the numbered passages are historical agent replies. Report what the
+applicable reply says and which requested details it leaves out. Do not transfer a promise
+from a similar case. A customer's description identifies the case but cannot prove a resolution.
+If asked about one reply, choose the best matching ticket and use only that ticket for the
+whole request part. Cite its documented follow-up if the initial advice did not resolve the issue.
+If a reply requests private credentials, omit that request and answer its non-secret diagnostics.
+Separate a command from assertions about its output when they need different evidence.
+Use the documented example's scope. A missing explanation need not prevent giving a cited command.
 For every listed requirement, provide the documented action or contrast and its own evidence.
 If asked about safety, explain observed coordination or checks even when a stronger guarantee
 is undocumented. State exactly which guarantee cannot be established. A code example can
@@ -125,6 +146,7 @@ class PartGenerationResult:
     partial_part_ids: frozenset[str] = frozenset()
     claim_owners: tuple[str, ...] = ()
     missing_facets: dict[str, list[str]] = field(default_factory=dict)
+    recovery_term: str = ""
 
 
 class TicketStore(Protocol):
@@ -132,11 +154,22 @@ class TicketStore(Protocol):
     def fetch_payloads(self, ids: Sequence[str]) -> dict[str, dict[str, Any]]: ...
 
 
+def ticket_evidence(
+    store: TicketStore, request: RetrievalSearchRequest
+) -> tuple[RetrievalSearchResponse, dict[str, dict[str, Any]]]:
+    if isinstance(store, QdrantTicketStore):
+        return store.search_with_payloads(request)
+    result = store.search(request)
+    return result, store.fetch_payloads(
+        [hit.ticket_id for hit in result.hits]
+    ) if result.hits else {}
+
+
 def generation_context(
     query: str, sources: Sequence[EvidenceSource], parts: Sequence[GenerationRequestPart]
 ) -> dict[str, Any]:
     rows = [source.model_dump() for source in sources]
-    if parts and rows and all(row["ticket_id"].startswith("DOC:") for row in rows):
+    if parts and rows:
         for row in rows:
             row["passages"] = evidence_passages(
                 row.pop("resolution"), get_document_settings().answer_passage_chars
@@ -168,6 +201,34 @@ def source_locator(source: EvidenceSource) -> str:
     return source.subject + (
         " " + source.customer_query if source.ticket_id.startswith("DOC:") else ""
     )
+
+
+def find_scope_evidence(
+    question: str,
+    claim: SupportedClaim,
+    citations: list[tuple[str, str]],
+    sources: dict[str, EvidenceSource],
+    delivered: list[dict[str, Any]],
+) -> EvidenceQuote | None:
+    """Find an extra citation in the same delivered example to establish its identity."""
+    paths = {sources[e.source_id].customer_query.partition(" | ")[0] for e in claim.evidence}
+    if len(paths) != 1:
+        return None
+    for row in delivered:
+        extra = sources[row["source_id"]]
+        if extra.customer_query.partition(" | ")[0] not in paths:
+            continue
+        for passage in row.get("passages", []):
+            text = passage["text"]
+            if (
+                12 <= len(text) <= 600
+                and grounding_rejection(
+                    question, claim.text, [*citations, (source_locator(extra), text)]
+                )
+                is None
+            ):
+                return EvidenceQuote(source_id=extra.source_id, quote=text)
+    return None
 
 
 def _clean(value: str, limit: int) -> str:
@@ -275,19 +336,15 @@ class ResponseService:
                 result.total_latency_ms = round((time.perf_counter() - started) * 1000, 2)
                 return result
         retrieval_started = time.perf_counter()
-        retrieved = store.search(
+        retrieved, payloads = ticket_evidence(
+            store,
             RetrievalSearchRequest(
                 query=query,
                 top_k=request.top_k,
                 prefetch_limit=request.prefetch_limit,
                 mode=request.mode,
                 filters=request.filters,
-            )
-        )
-        payloads = (
-            store.fetch_payloads([hit.ticket_id for hit in retrieved.hits])
-            if retrieved.hits
-            else {}
+            ),
         )
         retrieval_ms = (time.perf_counter() - retrieval_started) * 1000
         sources = []
@@ -465,12 +522,19 @@ class ResponseService:
         answered_part_ids: frozenset[str] = frozenset()
         partial_part_ids: frozenset[str] = frozenset()
         owners: list[str] = []
+        recovery_term = ""
         missing: dict[str, list[str]] = {}
         unanswered_part_ids: frozenset[str] = frozenset(part.part_id for part in parts)
         if context:
             for row in context_object["sources"]:
-                for passage in row.get("passages", [{"text": row.get("resolution", "")}]):
-                    observe_coverage("delivered", passage["text"])
+                origin = row["ticket_id"]
+                if origin.startswith("DOC:"):
+                    origin = row["customer_query"].split(" | ", 1)[0]
+                spans = row.get("passages", [{"text": row.get("resolution", "")}])
+                if coverage_probes.get():
+                    observe_coverage("delivered_joined", " ".join(p["text"] for p in spans), origin)
+                for passage in spans:
+                    observe_coverage("delivered", passage["text"], origin)
             diagnostic = review_trace.get()
             record: dict[str, Any] = {}
             if diagnostic is not None:
@@ -528,6 +592,7 @@ class ResponseService:
                                     (
                                         (s["source_id"], quote)
                                         for s in context_object["sources"]
+                                        if s["ticket_id"].startswith("DOC:")
                                         for passage in s["passages"]
                                         if (quote := explicit_definition(facet, passage["text"]))
                                     ),
@@ -573,6 +638,7 @@ class ResponseService:
                     rejected_parts: set[str] = set(invalid_parts) if parts else set()
                     verified: list[SupportedClaim] = []
                     kept_parts: set[str] = set()
+                    ticket_anchors: dict[str, str] = {}
                     for index, claim in enumerate(claims):
                         observe_coverage("draft", claim.text)
                         part_id = partitioned.claims[index].request_part_id if parts else ""
@@ -598,10 +664,43 @@ class ResponseService:
                                 rejection = "wrong_example_source"
                                 break
                             citations.append((source_locator(source), excerpt))
+                        singular_ticket = bool(
+                            citations
+                            and not rejection
+                            and part_id
+                            and all(
+                                not by_id[e.source_id].ticket_id.startswith("DOC:")
+                                for e in claim.evidence
+                            )
+                            and single_ticket_request(by_part[part_id])
+                        )
+                        if singular_ticket and (
+                            len({e.source_id for e in claim.evidence}) != 1
+                            or ticket_anchors.get(part_id, claim.evidence[0].source_id)
+                            != claim.evidence[0].source_id
+                        ):
+                            rejection = "mixed_ticket_attribution"
                         if not rejection:
                             rejection = grounding_rejection(
                                 by_part.get(part_id, query), claim.text, citations
                             )
+                            if rejection in {
+                                "missing_entity_evidence",
+                                "entity_or_operation_mismatch",
+                            } and (len(claim.evidence) < 3 and scopes.get(part_id) and citations):
+                                extra = find_scope_evidence(
+                                    by_part[part_id],
+                                    claim,
+                                    citations,
+                                    by_id,
+                                    context_object["sources"],
+                                )
+                                if extra:
+                                    claim.evidence.append(extra)
+                                    citations.append(
+                                        (source_locator(by_id[extra.source_id]), extra.quote)
+                                    )
+                                    rejection = None
                         rejection = rejection or technical_rejection(
                             claim.text, " ".join(e.quote for e in claim.evidence)
                         )
@@ -613,11 +712,49 @@ class ResponseService:
                         if len(claim.text) < 3:
                             rejection = "empty_claim"
                         if rejection:
+                            if (
+                                rejection == "unsupported_selection_responsibility"
+                                and not recovery_term
+                            ):
+                                # Search with a component identifier that actually occurs
+                                # in the sources. The draft supplies no new evidence.
+                                available = " ".join(
+                                    s.resolution for s in context if s.ticket_id.startswith("DOC:")
+                                ).casefold()
+                                term = selection_subject(claim.text)
+                                if (
+                                    term
+                                    and term not in query.casefold()
+                                    and re.search(r"\b" + re.escape(term) + r"\b", available)
+                                ):
+                                    recovery_term = term
                             rejected_parts.add(part_id)
                             if diagnostic is not None:
                                 record.setdefault("rejected_claims", []).append([index, rejection])
-                            continue
+                            salvage = (
+                                supported_command(
+                                    by_part.get(part_id, query), claim.text, citations
+                                )
+                                if (
+                                    rejection
+                                    in {"unsupported_output_field", "unsupported_claim_clause"}
+                                    and citations
+                                    and all(
+                                        by_id[e.source_id].ticket_id.startswith("DOC:")
+                                        for e in claim.evidence
+                                    )
+                                )
+                                else None
+                            )
+                            if salvage is None:
+                                continue
+                            fact, citation_index = salvage
+                            claim = SupportedClaim(
+                                text=fact, evidence=[claim.evidence[citation_index]]
+                            )
                         verified.append(claim)
+                        if singular_ticket:
+                            ticket_anchors[part_id] = claim.evidence[0].source_id
                         owners.append(part_id)
                         kept_parts.add(part_id)
                     if rejected_parts:
@@ -688,5 +825,11 @@ class ResponseService:
         result.generation_latency_ms = round((time.perf_counter() - started) * 1000, 2)
         result.total_latency_ms = result.generation_latency_ms + (retrieval_latency_ms or 0)
         return PartGenerationResult(
-            result, answered_part_ids, unanswered_part_ids, partial_part_ids, tuple(owners), missing
+            result,
+            answered_part_ids,
+            unanswered_part_ids,
+            partial_part_ids,
+            tuple(owners),
+            missing,
+            recovery_term,
         )
