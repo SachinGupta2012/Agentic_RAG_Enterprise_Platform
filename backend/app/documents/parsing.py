@@ -75,7 +75,9 @@ def parse_document(
     }[extension]
     title, sections = parser(resolved)
     cleaned = tuple(
-        ParsedSection(_normalize(section.text), _normalize(section.section), section.position)
+        ParsedSection(
+            section.text.replace("\x00", " ").strip(), _normalize(section.section), section.position
+        )
         for section in sections
         if _normalize(section.text)
     )

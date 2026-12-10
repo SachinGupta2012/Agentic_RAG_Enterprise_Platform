@@ -97,6 +97,62 @@ def test_unverified_answer_is_never_returned(output: str) -> None:
     assert result.claims == []
 
 
+@pytest.mark.parametrize(
+    ("draft", "abstained", "status", "reason"),
+    [
+        (
+            {
+                "status": "insufficient_evidence",
+                "claims": [],
+                "unanswered_request_part_ids": ["P1"],
+            },
+            True,
+            "ABSTENTION",
+            "model_abstained",
+        ),
+        (
+            {
+                "status": "answered",
+                "claims": [
+                    {
+                        "request_part_id": "P1",
+                        "text": RESOLUTION,
+                        "evidence": [{"source_id": "S1", "passage_id": 999}],
+                    }
+                ],
+                "unanswered_request_part_ids": [],
+            },
+            False,
+            "REJECTED",
+            "unknown_passage_reference",
+        ),
+    ],
+)
+def test_local_trace_distinguishes_abstention_from_invalid_citation(
+    draft, abstained, status, reason
+):
+    from app.generation.service import review_trace
+
+    records = []
+    token = review_trace.set(records)
+    try:
+        result = ResponseService(
+            settings(), {"groq": FakeChat(json.dumps(draft))}
+        ).generate_for_parts(
+            "How can I sign in?",
+            [GenerationRequestPart(part_id="P1", text="How can I sign in?")],
+            [SOURCE],
+        )
+    finally:
+        review_trace.reset(token)
+    assert result.response.status == "insufficient_evidence"
+    assert records[0]["selected_chunk_ids"] == ["ticket-1"]
+    assert json.loads(records[0]["draft"]) == draft
+    assert records[0]["generator_abstained"] is abstained
+    assert records[0]["validator_status"] == status
+    assert reason in records[0]["validator_reason"]
+
+
 def test_no_resolution_skips_model_and_model_can_abstain() -> None:
     chat = FakeChat('{"status":"insufficient_evidence","claims":[]}')
     service = ResponseService(settings(), {"groq": chat})

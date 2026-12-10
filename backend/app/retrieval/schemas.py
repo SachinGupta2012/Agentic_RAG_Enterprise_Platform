@@ -2,11 +2,29 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 RetrievalMode = Literal["dense", "sparse", "hybrid"]
+
+_UUID = r"\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b"
+
+
+def requested_ticket_ids(query: str) -> list[str]:
+    """Only explicit ticket locators (or a pasted ID) restrict historical evidence."""
+    if re.fullmatch(_UUID, query.strip(), re.I):
+        return [query.strip().lower()]
+    groups = re.finditer(
+        rf"\b(?:tickets?|cases?)\s*(?:ids?\b|numbers?\b)?\s*[:#=]?\s*"
+        rf"({_UUID}(?:(?:\s*,\s*|\s+(?:and|versus|vs\.?)\s+){_UUID})*)",
+        query,
+        re.I,
+    )
+    return list(
+        dict.fromkeys(id_ for group in groups for id_ in re.findall(_UUID, group[1].lower()))
+    )
 
 
 class RetrievalFilters(BaseModel):

@@ -78,6 +78,42 @@ def grounding_rejection(
     """Bind an explicitly named subject and requested operation to the same citation."""
     if not candidate and _cross_interface_operation(question, claim, citations):
         return "wrong_operation_interface"
+    # In an identity lookup the target's name is the answer. Bind that name
+    # to the actual reference on the named owner, rather than treating the
+    # descriptive words before "target" as the target's literal name.
+    lookup = re.fullmatch(r"(.+?)\btarget ([\w-]+)[?. ]*", question.strip(), re.I)
+    if lookup and re.search(r"\b(?:identify|name|which|what)\b", lookup[1], re.I):
+        owner_words = terms(lookup[1]) - {
+            "identify",
+            "name",
+            "please",
+            "guide",
+            "source",
+            "document",
+            "that",
+            "does",
+            "tell",
+            "me",
+        }
+        for _, quote in citations:
+            ref = re.search(
+                r"\bkind:\s*([\w-]+)\s+metadata:\s*name:\s*([\w.-]+)\s+spec:\s*"
+                r"targetRef:\s*(?:apiVersion:\s*[\"']?[\w./-]+[\"']?\s+)?"
+                r"kind:\s*([\w-]+)\s+name:\s*([\w.-]+)",
+                quote,
+            )
+            if not ref or ref[3].casefold() != lookup[2].casefold():
+                continue
+            if not owner_words or not owner_words <= terms(ref[1] + " " + ref[2]):
+                continue
+            if candidate or re.fullmatch(
+                r"(?:the (?:guide|source|document) (?:states|specifies|shows) that )?"
+                rf"(?:the )?{re.escape(ref[1])} targets (?:the )?{re.escape(ref[3])} "
+                rf"(?:named |called )?[\"`']?{re.escape(ref[4])}[\"`']?[.]?",
+                claim,
+                re.I,
+            ):
+                return None
     query = _words(question)
     operations = [op for request, op in _OPERATIONS if re.search(request, query)]
     targets = set()
@@ -179,11 +215,25 @@ def grounding_rejection(
                 if target in pair:
                     names.update(pair)
             in_locator = any(f" {name} " in f" {_words(locator)} " for name in names)
+            # Shell statements in a quoted manifest scalar belong to that
+            # entity. A semicolon inside the scalar does not start a new scope.
+            boundaries = [
+                m.span()
+                for m in re.finditer(
+                    r'"(?:\\.|[^"\\\n])*"|`[^`\n]*`|(?P<boundary>(?<=[.!?])\s+|\n+|;\s+|\b(?:whereas|but)\b)',
+                    excerpt,
+                    re.I,
+                )
+                if m.lastgroup == "boundary"
+            ]
             lines = [
                 s
-                for s in re.split(
-                    r"(?<=[.!?])\s+|\n+|;\s+|\b(?:whereas|but)\b", excerpt, flags=re.I
+                for start, end in zip(
+                    [0, *(b for _, b in boundaries)],
+                    [*(a for a, _ in boundaries), len(excerpt)],
+                    strict=True,
                 )
+                if (s := excerpt[start:end])
                 if (
                     any(f" {name} " in f" {_words(s)} " for name in names)
                     or (
@@ -278,7 +328,7 @@ def _cross_interface_operation(question: str, claim: str, citations: list[tuple[
 
 def assertion_rejection(claim: str, citations: list[tuple[str, str]]) -> str | None:
     clauses = re.split(
-        r";\s+|\s+(?:whereas|while|and also)\s+|(?<=[.!?])\s+(?=[A-Z])|\s+and\s+(?=(?:the\s+)?[\w-]+\s+(?:is|are|records?|requires?|retains?|returns?|tracks?|limits?|controls?)\b)",
+        r";\s+|\s+(?:whereas|while|and also)\s+|\s*\(\s*(?:e\.g\.,?|for example,?)\s+|(?<=[.!?])\s+(?=[A-Z])|\s+and\s+(?=(?:the\s+)?[\w-]+\s+(?:is|are|records?|requires?|retains?|returns?|tracks?|limits?|controls?)\b)",
         claim,
     )
     if len(clauses) < 2:

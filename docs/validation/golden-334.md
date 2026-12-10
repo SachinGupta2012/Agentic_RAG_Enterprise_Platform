@@ -161,3 +161,89 @@ Use `uv run python scripts/evaluate_golden.py` with `--archive data/golden_rag_d
 Use `--chat` alone to summarize operational measurements from saved runs. A matching interrupted live run can continue with `--resume`. The runner checks the application fingerprint, provider configuration, prompt list and ordered completed IDs. Validation uses archive SHA-256 `3d2f3393fd38f5d300e84fa1a7cd70ff9183ea9eb2b16235f43498906d9a248c`. Local review traces are ignored by Git.
 
 For semantic scoring, use `--grades` with a JSONL review containing the question ID, run ID, verdict, and a support judgment for every published claim and every individually rejected claim. Each list follows the order in the review worksheet. Whole-draft schema failures are reported separately. The scorer rejects missing validation submissions, duplicate grades, mismatched run IDs and incomplete claim audits. An equivalent citation can earn credit after checking its applicability. An unsupported technical addition makes a response incorrect even when other parts are useful.
+
+## Eight-refusal diagnosis and two-ticket context gate
+
+**Gate 1 failed. Release remains on hold.** The original rubric requires both historical replies and all of their required evidence to reach the prompt for each of eight development questions. The latest candidate delivered both sides on three. Generation changes and the 30-question Gate 2 run await a passing context gate.
+
+### Why the eight original requests were refused
+
+The eight historical requests had all reference groups present across their saved attempts. The diagnostic replay checked every original prompt hash and replayed nine recorded model outputs through the validator. All nine outputs declared an answer. One question had two attempts. Every attempt was rejected. The earlier claim reviews support the following distinctions.
+
+| Rejection | Questions | What the recorded evidence shows |
+| --- | ---: | --- |
+| Mixed ticket attribution | 4 | In two cases a single relevant reply supported the requested fact despite an extra citation. In two cases the draft actually mixed facts from different tickets. |
+| Entity or operation mismatch | 1 | The cited evidence identified the requested deployment. The draft provided a supported part. |
+| Unsupported argument | 1 | The cited shell script contained the command under discussion. |
+| Unsupported clause | 1 | Two passages in the same section supported the rejected explanation. |
+| Invalid request-part coverage | 1 | The draft answered one part and failed to account for the remaining part. |
+
+This explains the historical outcomes. Replaying a saved completion cannot measure how often a new Groq generation will produce the same draft. The opt-in local evaluation trace records each attempt, selected source identifiers, the PII-redacted draft before validation, generator abstention and explicit validator disposition. Historical document IDs are the original public chunk locators. New fully instrumented document runs can record full Qdrant IDs. No draft is sent to the browser.
+
+### Where the two-ticket evidence disappears
+
+Both candidate runs used eight read-only development queries through normal prompt assembly, with generation stopped at the prompt boundary. The evidence checks used source-bound quotes after retrieval. Neither the questions' reference ticket IDs nor their expected answers went into the search or the ranker.
+
+| Build or variant | Questions with both sides | Complete evidence groups | Citable reference excerpts |
+| --- | ---: | ---: | ---: |
+| Previous build | 3/8 | 10/16 | 30 |
+| Independent branch searches and reserved slots | 3/8 | 10/16 | 30 |
+| Refined branch queries and metadata weighting | 3/8 | 10/16 | 31 |
+
+| Development ID | Required groups found in the two top-20 pools | Groups selected | Groups delivered intact |
+| --- | ---: | ---: | ---: |
+| GOLD-T-0201 | 2 | 2 | 2 |
+| GOLD-T-0202 | 2 | 2 | 2 |
+| GOLD-T-0203 | 2 | 1 | 1 |
+| GOLD-T-0204 | 1 | 1 | 1 |
+| GOLD-T-0205 | 1 | 0 | 0 |
+| GOLD-T-0206 | 1 | 1 | 1 |
+| GOLD-T-0207 | 2 | 2 | 2 |
+| GOLD-T-0208 | 2 | 1 | 1 |
+| **Total** | **13/16** | **10/16** | **10/16** |
+
+Three groups never reached the search pools. Selection discarded three more. Every selected group survived packing into a citable passage. Different variants succeeded on different questions. The extra excerpt did not increase the count of complete comparisons.
+
+Ticket records contain one historical reply each. Branches retrieve up to 20 tickets apiece and reserve three distinct records per branch, subject to the caller's explicit limit and the shared prompt budget. Identity matching uses searchable subject and issue text because tickets lack a canonical product-entity field. A reserved slot can still hold the wrong historical case. The read-only diagnostic confirmed the expected records for the invoice and collaboration cases exist in the ticket collection.
+
+Document experiments use the existing vector points as parent candidates and score approximately 300-token child windows before reranking. Neighbor expansion stays in the available parent and preserves the parent's citation. Complete fenced blocks and tables remain intact where boundaries exist. The current citation contract cannot represent an indivisible block over 600 characters as one quote. Older indexed text may already have lost its line breaks or ancestor headings. Breadcrumbs contain the available source, title and section. No collection was rebuilt.
+
+To repeat the context gate on Windows, run from the repository root with the project environment configured:
+
+```powershell
+$env:PYTHONPATH = 'backend;scripts'
+$caseArgs = 201..208 | ForEach-Object { '--case-id'; 'GOLD-T-{0:D4}' -f $_ }
+uv run --no-sync python scripts/evaluate_golden.py --archive data/golden_rag_dev_validation_334.zip --split development --pipeline --live --output data/interim/eight-ticket-context-repeat.jsonl @caseArgs
+```
+
+The output path must be new. Local artifacts are `data/interim/eight-refusals-traced-replay.jsonl`, `data/interim/eight-refusals-live-before-context.jsonl`, and the two `data/interim/golden-334-compare-routing-gate1-*.jsonl` files. The frozen baseline and historical grades remain intact.
+
+The supplemental fresh Groq run on the pre-context-change build completed four submissions. Two returned answers and two hit provider quota. The first answer omitted the documented target Deployment name. The other cited a different historical ticket from the one specified in the reference. Neither QA pass establishes a strict success. After the second quota response requested another 852 seconds, the supplemental run stopped. Four questions therefore have deterministic replays only. The temporary Neon conversation was removed after verifying it contained exactly those four evaluation runs. No overall fresh success rate is reported.
+
+The backend regression command was `uv run --no-sync pytest -q -m 'not integration' --ignore=backend/tests/test_preprocessing.py --ignore=backend/tests/test_legacy_cleanup.py`. It passed 406 tests, deselected 13 integration tests and excluded the two protected-data modules. Ruff and mypy passed. The two context candidates remain local, unapproved for release.
+
+## Ticket comparison and claim validation repairs
+
+The eight development comparisons each require evidence from two particular historical tickets. The table counts a group only when the exact required evidence survives with the correct ticket ID. Finding another customer who described the same issue can produce a plausible answer and still miss the required ticket.
+
+| Measure | Earlier trace | Repaired path |
+| --- | ---: | ---: |
+| Required evidence groups found by search | 13/16 | 14/16 |
+| Required groups delivered to the generator | 10/16 | 11/16 |
+| Comparisons with some required evidence delivered | 7/8 | 8/8 |
+| Comparisons with both tickets' required evidence delivered | 3/8 | 3/8 |
+| Previously refused questions with a verified answer or partial answer on replay | 0/8 | 5/8 |
+
+Each supported question part now searches its own collection. Comparison branches carry the shared issue into both searches, reserve places in the result list and use the existing read budget for a targeted follow-up. The final eight comparisons used 24 read operations in total, ranging from two to four per question. The result for development case 0204 improved from one side to both, while 0207 fell from both to one. Of the five missing evidence groups, two were already absent from the search pools. Three reached the pool and fell out during selection. All eleven selected groups reached the prompt. A separate Jina trial on the saved candidates recovered 8/16 reference tickets in its per-branch top three. It was not adopted for ticket ranking.
+
+The refusal replay reused nine original drafts from eight questions and their original model inputs. Two drafts now pass, three yield a partial answer and three questions still receive no verified answer. Three known mixed-customer drafts across two questions remain rejected. A third question about investment support remains unresolved. The repairs distinguish the customer who asked from the agent who replied, preserve demonstrably supported statements when a secondary claim fails, and flag ambiguous ticket identity when different cases fit the description but give different instructions.
+
+A live invoice comparison demonstrated why the identity check matters. Several tickets described an overcharge, with different follow-up instructions. The model attributed one customer's instructions to the requested case. On the identical saved draft and inputs, the final validator removed that attribution and kept the supported reply about disputed invoice lines. A separate live document answer reproduced a completeness problem. It returned a supported shell loop but omitted documented workload configuration. Passing validation therefore still requires a separate completeness assessment for release.
+
+The final context trace is `data/interim/eight-ticket-final-case-bound.jsonl`. The final same-draft replay is `data/interim/eight-refusals-final-case-bound.jsonl`. Fresh generation and same-draft replay are measured separately. These targeted checks do not establish an updated strict success rate on the original 30 questions or the frozen validation cohort.
+
+The two completed live smoke requests used one Groq call each, consumed 2,421 and 2,820 tokens respectively, and took 13.54 and 12.50 seconds inside the workflow. First durable events arrived at 2.34 and 2.52 seconds, and first answer text at 20.95 and 19.90 seconds. Both requests completed before the final invoice ambiguity check was added. A subsequent live repeat of the invoice case hit provider quota after one HTTP attempt and returned no answer. It has no semantic score. Its trace is `data/interim/invoice-final-identity-live.jsonl`.
+
+The backend pytest command above passed 411 tests, with 13 integration tests deselected, the same two protected-data modules excluded and one pytest-asyncio deprecation warning. Ruff and mypy passed. Frontend tests were outside the changed code. Files changed for this repair were `backend/app/agents/{graph,request_parts}.py`, `backend/app/generation/{grounding,requirements,service}.py`, `backend/tests/{test_orchestration,test_semantic_repairs}.py`, `scripts/evaluate_golden.py` and this report.
+
+**Release decision remains on hold.** Both required replies reach the model for only three of eight comparisons. The live document answer also shows that verified statements can still leave out required details. Neither the targeted trace replay nor the automated tests establish end-to-end semantic acceptance.

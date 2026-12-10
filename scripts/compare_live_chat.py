@@ -21,7 +21,7 @@ from app.core.config import get_settings
 from app.documents.answering import example_sources
 from app.generation.config import get_generation_settings
 from app.generation.coverage import CoverageProbe, coverage_probes
-from app.generation.service import review_trace
+from app.generation.service import review_chunk_ids, review_trace
 from app.main import create_app
 
 ROOT = Path(__file__).resolve().parents[1] / "docs/validation/live30"
@@ -140,11 +140,13 @@ async def run(
     class ObservedGraph:
         async def run(self, *args, **kwargs):
             token = review_trace.set(trace)
+            chunk_token = review_chunk_ids.set({})
             coverage_token = coverage_probes.set(tuple(probes))
             try:
                 return await graph.run(*args, **kwargs)
             finally:
                 review_trace.reset(token)
+                review_chunk_ids.reset(chunk_token)
                 coverage_probes.reset(coverage_token)
 
     app = create_app()
@@ -211,6 +213,29 @@ async def run(
                         lookup.raise_for_status()
                         saved = lookup.json()
                         result = (saved["result"] or {}).get("result") or {}
+                        stage_trace = [
+                            {
+                                "query_id": case["id"],
+                                "attempt": n,
+                                "selected_chunk_ids": a["selected_chunk_ids"],
+                                # Unedited model draft except for existing local PII redaction.
+                                "raw_generator_output": a.get("draft"),
+                                "generator_abstained": a["generator_abstained"],
+                                "validator_status": a["validator_status"],
+                                "validator_reason": a["validator_reason"],
+                            }
+                            for n, a in enumerate(trace, 1)
+                        ] or [
+                            {
+                                "query_id": case["id"],
+                                "attempt": 0,
+                                "selected_chunk_ids": [],
+                                "raw_generator_output": None,
+                                "generator_abstained": None,
+                                "validator_status": "NOT_RUN",
+                                "validator_reason": result.get("reason"),
+                            }
+                        ]
                         record = {
                             "id": case["id"],
                             "run": rid,
@@ -218,6 +243,7 @@ async def run(
                             "timing": timing,
                             "result": result,
                             "attempts": trace,
+                            "stage_trace": stage_trace,
                             "coverage_probes": [
                                 {
                                     "stages": sorted(p.stages),

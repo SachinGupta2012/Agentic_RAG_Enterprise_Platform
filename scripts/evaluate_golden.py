@@ -51,14 +51,19 @@ async def pipeline(args):
     from app.generation import service as generation_module
     from app.generation.config import get_generation_settings
     from app.generation.coverage import CoverageProbe, coverage_probes, observe_coverage
-    from app.generation.service import ResponseService
+    from app.generation.service import ResponseService, review_chunk_ids
     from app.providers.chat import ProviderError
 
     class StopAtPrompt:
         reached = False
+        selected: list[str]
 
         def complete(self, system, user):
             self.reached = True
+            mapping = review_chunk_ids.get() or {}
+            self.selected = [
+                mapping.get(s["ticket_id"], s["ticket_id"]) for s in json.loads(user)["sources"]
+            ]
             raise ProviderError("Diagnostic stop after prompt assembly")
 
     graph = Orchestrator(get_orchestration_settings())
@@ -93,10 +98,25 @@ async def pipeline(args):
         stack.enter_context(patch.object(generation_module, "bound_sources", prompt_pack))
         archive = stack.enter_context(ZipFile(args.archive))
         stream = stack.enter_context(args.output.open("x", encoding="utf8"))
+        selected = set(getattr(args, "case_id", None) or ())
+        found = set()
         for kind in ("documents", "tickets"):
             prefix = f"development_validation/{kind}/{args.split}"
-            evidence = {e["evidence_id"]: e for e in rows(archive, prefix + "_evidence.jsonl")}
-            for i, case in enumerate(rows(archive, prefix + ".jsonl")):
+            cases = [
+                c
+                for c in rows(archive, prefix + ".jsonl")
+                if not selected or c["question_id"] in selected
+            ]
+            if not cases:
+                continue
+            required = {key for c in cases for key in c["supporting_evidence_ids"]}
+            evidence = {
+                e["evidence_id"]: e
+                for e in rows(archive, prefix + "_evidence.jsonl")
+                if e["evidence_id"] in required
+            }
+            for i, case in enumerate(cases):
+                found.add(case["question_id"])
                 tracked = {
                     key: CoverageProbe(
                         evidence[key]["quote"], "", source=evidence[key]["source_id"]
@@ -104,7 +124,9 @@ async def pipeline(args):
                     for key in case["supporting_evidence_ids"]
                 }
                 token = coverage_probes.set(tuple(tracked.values()))
+                chunk_token = review_chunk_ids.set({})
                 recorder.reached = False
+                recorder.selected = []
                 try:
                     result, _ = await graph.run(
                         OrchestrationRequest(query=case["question"]),
@@ -114,12 +136,15 @@ async def pipeline(args):
                     )
                 finally:
                     coverage_probes.reset(token)
+                    review_chunk_ids.reset(chunk_token)
                 stream.write(
                     json.dumps(
                         {
                             "id": case["question_id"],
                             "kind": kind,
                             "reason": "prompt_captured" if recorder.reached else result.reason,
+                            "selected_chunk_ids": recorder.selected,
+                            "read_operations": result.counters.get("read_operations"),
                             "evidence": {key: sorted(p.stages) for key, p in tracked.items()},
                         }
                     )
@@ -133,6 +158,8 @@ async def pipeline(args):
                         "prompt_captured" if recorder.reached else result.reason,
                         flush=True,
                     )
+        if selected - found:
+            raise ValueError(f"Unknown case IDs in the requested split: {sorted(selected - found)}")
 
 
 def rows(archive, name):
@@ -576,6 +603,9 @@ if __name__ == "__main__":
     parser.add_argument("--batch", type=int, default=3)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--pipeline", action="store_true")
+    parser.add_argument(
+        "--case-id", action="append", help="Limit a context-only run to these IDs (repeatable)"
+    )
     parser.add_argument("--chat", action="store_true")
     parser.add_argument(
         "--resume", action="store_true", help="Continue a matching interrupted chat run"
@@ -591,6 +621,8 @@ if __name__ == "__main__":
         "--per-source", type=int, help="Size of a fixed development chat sample per corpus"
     )
     args = parser.parse_args()
+    if args.case_id and not (args.pipeline and args.live):
+        parser.error("--case-id requires --pipeline --live")
     if args.stage_results and not args.grades:
         parser.error("--stage-results requires --grades")
     if args.resume and not (args.chat and args.live):

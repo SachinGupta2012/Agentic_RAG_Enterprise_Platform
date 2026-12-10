@@ -32,6 +32,7 @@ from app.generation.grounding import (
     technical_rejection,
 )
 from app.generation.requirements import (
+    case_terms,
     documented_steps,
     explicit_definition,
     missing_requirements,
@@ -52,13 +53,19 @@ from app.generation.schemas import (
 )
 from app.providers.chat import ChatBackend, HTTPChatClient, ProviderNotConfigured
 from app.retrieval.pii import redact_pii
-from app.retrieval.schemas import RetrievalSearchRequest, RetrievalSearchResponse
+from app.retrieval.schemas import (
+    RetrievalFilters,
+    RetrievalSearchRequest,
+    RetrievalSearchResponse,
+    requested_ticket_ids,
+)
 from app.retrieval.store import QdrantTicketStore
 
 PROMPT_VERSION = "response-v2"
 PART_PROMPT_VERSION = "response-parts-v6"
 # Offline, explicitly scoped diagnostics. Never enabled by a request parameter.
 review_trace: ContextVar[list[dict[str, Any]] | None] = ContextVar("review_trace", default=None)
+review_chunk_ids: ContextVar[dict[str, str] | None] = ContextVar("review_chunk_ids", default=None)
 PASSAGE_PROMPT = """Answer the request parts with claims supported by the supplied passages.
 For ticket questions the numbered passages are historical agent replies. Report what the
 applicable reply says and which requested details it leaves out. Do not transfer a promise
@@ -152,7 +159,9 @@ class PartGenerationResult:
 
 class TicketStore(Protocol):
     def search(self, request: RetrievalSearchRequest) -> RetrievalSearchResponse: ...
-    def fetch_payloads(self, ids: Sequence[str]) -> dict[str, dict[str, Any]]: ...
+    def fetch_payloads(
+        self, ids: Sequence[str], *, filters: RetrievalFilters | None = None
+    ) -> dict[str, dict[str, Any]]: ...
 
 
 def ticket_evidence(
@@ -172,6 +181,12 @@ def generation_context(
     rows = [source.model_dump() for source in sources]
     if parts and rows:
         for row in rows:
+            location = row["customer_query"].split(" | ")
+            row["breadcrumb"] = (
+                " / ".join(dict.fromkeys([location[0], row["subject"], *location[1:]]))
+                if row["ticket_id"].startswith("DOC:")
+                else f"{row['ticket_id']} / {row['subject']}"
+            )
             row["passages"] = evidence_passages(
                 row.pop("resolution"), get_document_settings().answer_passage_chars
             )
@@ -202,6 +217,178 @@ def source_locator(source: EvidenceSource) -> str:
     return source.subject + (
         " " + source.customer_query if source.ticket_id.startswith("DOC:") else ""
     )
+
+
+def coverage_evidence(
+    question: str, claim: SupportedClaim, sources: Mapping[str, EvidenceSource]
+) -> str:
+    quotes = " ".join(e.quote for e in claim.evidence)
+    ids = {e.source_id for e in claim.evidence}
+    if (
+        len(ids) == 1
+        and (source := sources.get(next(iter(ids))))
+        and not source.ticket_id.startswith("DOC:")
+    ):
+        # Only a question's identifying words may come from the ticket header.
+        # missing_requirements still requires substantive overlap with the quoted reply.
+        facets = requirements(question)
+        if len(facets) == 2 and re.search(
+            r"\b(?:compare|contrast|difference|differ|versus|vs)\b", question, re.I
+        ):
+            subjects = set.union(*(case_terms(f) for f in facets))
+            names = subjects & case_terms(source.subject + " " + source.customer_query)
+            quotes += " " + " ".join(sorted(names))
+    return quotes
+
+
+def ticket_identity_rejection(
+    owner: str,
+    parts: Mapping[str, str],
+    claim: SupportedClaim,
+    sources: Mapping[str, EvidenceSource],
+) -> str | None:
+    cited = [sources[e.source_id] for e in claim.evidence]
+    question = parts[owner]
+    explicit = set(requested_ticket_ids(question))
+    if explicit:
+        attributed = set(requested_ticket_ids(claim.text))
+        cited_tickets = {s.ticket_id.lower() for s in cited if not s.ticket_id.startswith("DOC:")}
+        if cited_tickets - explicit or (attributed and attributed != cited_tickets):
+            return "wrong_ticket_identity"
+    if any(s.ticket_id.startswith("DOC:") for s in cited):
+        return None
+    names = set().union(*(case_terms(w) for w in re.findall(r"\b[A-Z][\w.-]*\b", question)))
+    identities = [case_terms(s.subject + " " + s.customer_query) for s in cited]
+    if names and len(parts) > 1:
+        others = set().union(*(case_terms(t) for k, t in parts.items() if k != owner))
+        known = set().union(
+            *(
+                case_terms(s.subject + " " + s.customer_query)
+                for s in sources.values()
+                if not s.ticket_id.startswith("DOC:")
+            )
+        )
+        required = (names - others) & known
+        if any(required - words for words in identities):
+            return "wrong_ticket_identity"
+    if not re.search(r"\b(?:compare|contrast|versus|differ|both|two)\b", question, re.I):
+        return None
+    facets = requirements(question)
+    if len(facets) != 2:
+        return None
+    if len({s.ticket_id for s in cited}) > 1:
+        return "mixed_ticket_attribution"
+    identity = identities[0]
+    mentioned = case_terms(claim.text)
+    groups = [case_terms(f) for f in facets]
+    for i, group in enumerate(groups):
+        other = groups[1 - i]
+        named_side = (group - other) & mentioned
+        if (named_side & names) - identity or (
+            len(named_side) >= 2 and not named_side & identity and (other - group) & identity
+        ):
+            return "mixed_ticket_attribution"
+        if (
+            named_side
+            and len(group) >= 2
+            and not explicit
+            and re.search(
+                r"\b(?:support|tickets?|cases?|historical|reply|replies)\b", question, re.I
+            )
+        ):
+            # Several customers may describe the same issue. The requested
+            # descriptors must distinguish the cited case before attributing
+            # a case-specific remedy. Normalize regular plurals for matching.
+            def descriptors(words: set[str]) -> set[str]:
+                return {
+                    w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
+                    for w in words
+                }
+
+            focus = descriptors(group)
+            if focus <= descriptors(identity):
+                for candidate in sources.values():
+                    if candidate.ticket_id == cited[0].ticket_id or candidate.ticket_id.startswith(
+                        "DOC:"
+                    ):
+                        continue
+                    if focus <= descriptors(
+                        case_terms(candidate.subject + " " + candidate.customer_query)
+                    ) and not all(
+                        " ".join(e.quote.lower().split())
+                        in " ".join(candidate.resolution.lower().split())
+                        for e in claim.evidence
+                    ):
+                        return "ambiguous_ticket_identity"
+    return None
+
+
+def recover_redundant_ticket_citations(
+    question: str, claim: SupportedClaim, sources: dict[str, EvidenceSource]
+) -> tuple[str, int] | None:
+    """Recover a documented request from a redundant multi-ticket citation."""
+    reported = re.match(
+        r"^(?:the )?(?:support(?: team)?|agent|reply) (?:asked|requested) "
+        r"(?:(?:the customer|them) )?(?:for |to (?:provide|send|share) )?(.+)",
+        claim.text,
+        re.I,
+    )
+    promised = re.match(
+        r"^(?:the )?(?:reply|agent|support(?: team)?) (?:promised|offered) to (.+)",
+        claim.text,
+        re.I,
+    )
+    if not reported and not promised:
+        return None
+
+    def requested_object(text: str) -> str:
+        text = re.split(r",?\s+(?:as this|so (?:we|that)|before)\b", text, maxsplit=1, flags=re.I)[
+            0
+        ]
+        text = re.sub(
+            r"^(?:the customer's|the|their|your|us with)\s+", "", text.strip(), flags=re.I
+        )
+        return " ".join(re.findall(r"[\w-]+", text.casefold()))
+
+    def commitment(text: str) -> str:
+        text = re.sub(r"(?<=\d)[\u2013\u2011\u2212](?=\d)", "-", text.casefold())
+        text = re.sub(r"\b(?:the customer|you)\b", "recipient", text)
+        return " ".join(w for w in re.findall(r"[\w-]+", text) if w != "the")
+
+    wanted = (
+        requested_object(reported[1])
+        if reported
+        else commitment(re.split(r",\s+but\b", promised[1], maxsplit=1, flags=re.I)[0])
+        if promised
+        else ""
+    )
+    if len(wanted.split()) < 2 or re.search(
+        r"\b(?:password|credential|token|secret|key)s?\b", wanted
+    ):
+        return None
+    focus = case_terms(question)
+    scores = {
+        key: len(focus & case_terms(s.subject + " " + s.customer_query))
+        for key, s in sources.items()
+        if not s.ticket_id.startswith("DOC:")
+    }
+    best = max(scores.values(), default=0)
+    if not best or list(scores.values()).count(best) != 1:
+        return None
+    for index, evidence in enumerate(claim.evidence):
+        if scores.get(evidence.source_id) != best:
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+", evidence.quote):
+            action = re.fullmatch(
+                r"(?:Please (?:provide(?: us with)?|send(?: us)?|share)|We need) (.+)",
+                sentence,
+                re.I,
+            )
+            if reported and action and requested_object(action[1]) == wanted:
+                return f"The historical reply asked, “{sentence}”", index
+            if promised and sentence.startswith("We will ") and commitment(sentence[8:]) == wanted:
+                return f"The historical reply stated, “{sentence}”", index
+    return None
 
 
 def find_scope_evidence(
@@ -237,9 +424,15 @@ def _clean(value: str, limit: int) -> str:
 
 
 def decode_partitioned(
-    text: str, sources: list[dict[str, Any]], passages: bool
+    text: str, sources: list[dict[str, Any]], passages: bool, diagnostic: dict | None = None
 ) -> tuple[PartitionedGeneratedPayload, set[str]]:
     raw = json.loads(text)
+    if (
+        diagnostic is not None
+        and isinstance(raw, dict)
+        and raw.get("status") in {"answered", "insufficient_evidence"}
+    ):
+        diagnostic["generator_abstained"] = raw["status"] == "insufficient_evidence"
     if not isinstance(raw, dict) or not isinstance(raw.get("claims"), list):
         raise ValueError("Invalid request-part payload")
     rows = raw["claims"]
@@ -250,7 +443,7 @@ def decode_partitioned(
     }
     valid = []
     invalid = set()
-    for row in rows:
+    for index, row in enumerate(rows):
         if not isinstance(row, dict) or not isinstance(row.get("request_part_id"), str):
             raise ValueError("Invalid claim owner")
         try:
@@ -269,8 +462,15 @@ def decode_partitioned(
                     ],
                 }
             valid.append(PartitionedSupportedClaim.model_validate(row))
-        except (ValidationError, KeyError):
+        except (ValidationError, KeyError) as exc:
             invalid.add(row["request_part_id"])
+            if diagnostic is not None:
+                reason = (
+                    "unknown_passage_reference"
+                    if isinstance(exc, KeyError)
+                    else "invalid_claim_schema"
+                )
+                diagnostic.setdefault("decode_rejections", []).append([index, reason])
     payload = PartitionedGeneratedPayload.model_validate({**raw, "claims": valid})
     return payload, invalid
 
@@ -287,13 +487,25 @@ def bound_sources(sources: Sequence[EvidenceSource], max_chars: int) -> list[Evi
             ticket_id=source.ticket_id,
             subject=_clean(source.subject, 200),
             customer_query=_clean(source.customer_query, 700),
-            resolution=_clean(source.resolution, 1500),
+            resolution=redact_pii(source.resolution)[0].strip(),
         )
         if len(cleaned.resolution) < 12:
             continue
         trial = json.dumps([s.model_dump() for s in [*bounded, cleaned]], ensure_ascii=False)
         if len(trial) > max_chars:
-            continue
+            from app.documents.windows import section_windows
+
+            windows = section_windows(
+                cleaned.resolution, get_document_settings().retrieval_window_tokens
+            )
+            if len(windows) < 2:
+                continue
+            cleaned.resolution = windows[0]
+            if (
+                len(json.dumps([s.model_dump() for s in [*bounded, cleaned]], ensure_ascii=False))
+                > max_chars
+            ):
+                continue
         bounded.append(cleaned)
         seen.add(cleaned.ticket_id)
     return bounded
@@ -539,7 +751,17 @@ class ResponseService:
             diagnostic = review_trace.get()
             record: dict[str, Any] = {}
             if diagnostic is not None:
-                record = {"context": context_object, "context_sha256": result.context_sha256}
+                record = {
+                    "context": context_object,
+                    "context_sha256": result.context_sha256,
+                    "selected_chunk_ids": [
+                        (review_chunk_ids.get() or {}).get(s["ticket_id"], s["ticket_id"])
+                        for s in context_object["sources"]
+                    ],
+                    "generator_abstained": None,
+                    "validator_status": "NOT_RUN",
+                    "validator_reason": None,
+                }
                 diagnostic.append(record)
             client = self.clients[provider]
             completion = (
@@ -556,7 +778,10 @@ class ResponseService:
                 claims: list[SupportedClaim]
                 if parts:
                     partitioned, invalid_parts = decode_partitioned(
-                        completion.text, context_object["sources"], passages
+                        completion.text,
+                        context_object["sources"],
+                        passages,
+                        record if diagnostic is not None else None,
                     )
                     allowed = {part.part_id for part in parts}
                     answered = {
@@ -567,11 +792,14 @@ class ResponseService:
                         not answered.issubset(allowed)
                         or not unanswered.issubset(allowed)
                         or answered & unanswered
-                        or answered | unanswered != allowed
+                        or (partitioned.status != "answered" and answered | unanswered != allowed)
                         or len(unanswered) != len(partitioned.unanswered_request_part_ids)
                     ):
                         raise ValueError("Invalid request-part coverage")
                     answered_part_ids = frozenset(answered)
+                    # Missing ownership is safely recoverable only as unanswered.
+                    # Contradictory or unknown owners above remain invalid.
+                    unanswered |= allowed - answered
                     unanswered_part_ids = frozenset(unanswered)
                     claims = [
                         SupportedClaim(text=claim.text, evidence=claim.evidence)
@@ -625,6 +853,8 @@ class ResponseService:
                     payload = GeneratedPayload.model_validate_json(completion.text)
                     claims = payload.claims
                     status = payload.status
+                    if diagnostic is not None:
+                        record["generator_abstained"] = status == "insufficient_evidence"
                 if status == "insufficient_evidence":
                     if claims or (
                         parts and unanswered_part_ids != {part.part_id for part in parts}
@@ -653,7 +883,7 @@ class ResponseService:
                             if (
                                 source is None
                                 or len(excerpt) < 12
-                                or excerpt not in source.resolution
+                                or excerpt not in " ".join(source.resolution.split())
                             ):
                                 rejection = "unverified_quote"
                                 break
@@ -675,12 +905,27 @@ class ResponseService:
                             )
                             and single_ticket_request(by_part[part_id])
                         )
+                        ticket_ids = {e.source_id for e in claim.evidence}
+                        if not rejection and singular_ticket and len(ticket_ids) > 1:
+                            recovered_request = recover_redundant_ticket_citations(
+                                by_part[part_id], claim, by_id
+                            )
+                            if recovered_request:
+                                fact, selected = recovered_request
+                                claim = SupportedClaim(
+                                    text=fact, evidence=[claim.evidence[selected]]
+                                )
+                                citations = [citations[selected]]
+                                ticket_ids = {claim.evidence[0].source_id}
+                                rejected_parts.add(part_id)
                         if singular_ticket and (
-                            len({e.source_id for e in claim.evidence}) != 1
+                            len(ticket_ids) != 1
                             or ticket_anchors.get(part_id, claim.evidence[0].source_id)
                             != claim.evidence[0].source_id
                         ):
                             rejection = "mixed_ticket_attribution"
+                        if not rejection and part_id:
+                            rejection = ticket_identity_rejection(part_id, by_part, claim, by_id)
                         if not rejection:
                             rejection = grounding_rejection(
                                 by_part.get(part_id, query), claim.text, citations
@@ -787,7 +1032,7 @@ class ResponseService:
                         gap = missing_requirements(
                             by_part[owner],
                             [
-                                (c.text, " ".join(e.quote for e in c.evidence))
+                                (c.text, coverage_evidence(by_part[owner], c, by_id))
                                 for key, c in zip(owners, claims, strict=True)
                                 if key == owner
                             ],
@@ -831,6 +1076,26 @@ class ResponseService:
                 result.reason = "unverified_evidence"
                 answered_part_ids = frozenset()
                 unanswered_part_ids = frozenset(part.part_id for part in parts)
+            if diagnostic is not None:
+                details = [
+                    reason
+                    for _, reason in (
+                        *record.get("decode_rejections", []),
+                        *record.get("rejected_claims", []),
+                    )
+                ]
+                record["validator_status"] = (
+                    "REJECTED"
+                    if record.get("rejection")
+                    else "ABSTENTION"
+                    if result.reason == "model_abstained"
+                    else "PARTIAL"
+                    if details or missing or partial_part_ids or unanswered_part_ids
+                    else "ACCEPTED"
+                )
+                record["validator_reason"] = "; ".join(
+                    dict.fromkeys(filter(None, [*details, record.get("rejection"), result.reason]))
+                )
         result.generation_latency_ms = round((time.perf_counter() - started) * 1000, 2)
         result.total_latency_ms = result.generation_latency_ms + (retrieval_latency_ms or 0)
         return PartGenerationResult(

@@ -86,6 +86,36 @@ class EvidencePassage(TypedDict):
 
 def evidence_passages(text: str, limit: int) -> list[EvidencePassage]:
     """Assign stable IDs to literal bounded spans; the model selects rather than copies."""
+    from app.documents.windows import evidence_units
+
+    # Preserve entire commands, sentences and structured blocks where they fit
+    # the existing 600-character citation contract.
+    if len(text) <= 600:
+        return [{"passage_id": 1, "text": text.strip()}] if text.strip() else []
+    chunks: list[str] = []
+    first = last = 0
+    for start, end in evidence_units(text):
+        if last > first and end - first > limit:
+            chunks.append(text[first:last].strip())
+            first = last = 0
+        unit = text[start:end].strip()
+        if len(unit) > 600:
+            if unit.startswith(("```", "~~~")) or any(
+                line.count("|") >= 2 for line in unit.splitlines()
+            ):
+                # An oversized indivisible block cannot be cited in this contract.
+                continue
+            chunks.extend(p["text"] for p in _prose_passages(unit, limit))
+            continue
+        if last == first:
+            first = start
+        last = end
+    if last > first:
+        chunks.append(text[first:last].strip())
+    return [{"passage_id": n, "text": chunk} for n, chunk in enumerate(chunks, 1)]
+
+
+def _prose_passages(text: str, limit: int) -> list[EvidencePassage]:
     passages: list[EvidencePassage] = []
     start = 0
     while start < len(text):

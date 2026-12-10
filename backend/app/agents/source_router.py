@@ -7,11 +7,12 @@ from collections.abc import Sequence
 from typing import Literal
 
 from app.agents.state import RequestPart
+from app.retrieval.schemas import requested_ticket_ids
 
 RetrievalTarget = Literal["ticket", "document", "both"]
 
 TICKET_SIGNALS = (
-    r"\b(?:support\s+)?ticket(?:\s*(?:id|number|#))?\b",
+    r"\b(?:support\s+)?tickets?(?:\s*(?:id|number|#))?\b",
     r"\bcase(?:\s*(?:id|number|#))?\b",
     r"\bcustomer (?:said|reported|asked|complained)\b",
     r"\bagent (?:said|replied|responded|recommended)\b",
@@ -51,7 +52,9 @@ def single_ticket_request(text: str) -> bool:
 def classify_retrieval_target(text: str) -> RetrievalTarget:
     """Route explicit source requests first, then distinguish reference questions from incidents."""
 
-    ticket = any(re.search(pattern, text, flags=re.I) for pattern in TICKET_SIGNALS)
+    ticket = bool(requested_ticket_ids(text)) or any(
+        re.search(pattern, text, flags=re.I) for pattern in TICKET_SIGNALS
+    )
     document = any(re.search(pattern, text, flags=re.I) for pattern in DOCUMENT_SIGNALS)
     if ticket and document:
         return "both"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from app.core.config import DocumentSettings
@@ -13,6 +13,7 @@ from app.documents.models import DocumentCandidate
 from app.documents.reranking import RankedCandidate, mmr_select
 from app.documents.schemas import DocumentHit, DocumentSearchRequest, DocumentSearchResponse
 from app.documents.store import QdrantDocumentStore
+from app.documents.windows import section_windows
 from app.generation.coverage import coverage_probes, observe_coverage
 from app.generation.requirements import documented_steps, representatives, terms
 from app.observability import fields, span
@@ -122,6 +123,27 @@ class DocumentRetriever:
             diversified = (pinned + [c for c in diversified if c.chunk_id not in ids])[
                 : len(diversified)
             ]
+        if isinstance(request, FacetSearchRequest):
+            # Existing Qdrant points locate parent chunks. The reranker sees the
+            # most relevant child of each parent, within its existing candidate limit.
+            focus = query + " " + " ".join(facets)
+            children = []
+            for c in diversified:
+                windows = section_windows(c.text, self.settings.retrieval_window_tokens)
+                if not windows:
+                    continue
+                if len(windows) == 1 and windows[0] == c.text:
+                    children.append(c)
+                    continue
+                winner = (representatives([focus], windows) or [0])[0]
+                children.append(
+                    replace(
+                        c,
+                        text=windows[winner],
+                        metadata={**c.metadata, "section_windows": windows, "window_index": winner},
+                    )
+                )
+            diversified = children
         fields(candidates=len(retrieved))
         if coverage_probes.get():
             for item in diversified:

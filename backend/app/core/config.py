@@ -57,7 +57,8 @@ class Settings(BaseSettings):
     retrieval_default_mode: Literal["dense", "sparse", "hybrid"] = "hybrid"
     retrieval_prefetch_limit: int = 50
     historical_ticket_top_k: int = Field(default=5, ge=1, le=5)
-    ticket_comparison_candidate_limit: int = Field(default=12, ge=1, le=50)
+    ticket_comparison_candidate_limit: int = Field(default=20, ge=1, le=50)
+    ticket_comparison_branch_slots: int = Field(default=3, ge=2, le=5)
     retrieval_rrf_k: int = Field(default=60, ge=1)
     retrieval_timeout_seconds: int = 60
     retrieval_batch_size: int = 64
@@ -88,6 +89,7 @@ class DocumentSettings(BaseSettings):
     candidate_k: int = Field(default=20, ge=5, le=50)
     answer_chunk_chars: int = Field(default=2400, ge=600, le=8000)
     answer_passage_chars: int = Field(default=500, ge=100, le=600)
+    retrieval_window_tokens: int = Field(default=300, ge=250, le=350)
     procedure_candidate_depth: int = Field(default=10, ge=3, le=10)
     top_k: int = Field(default=5, ge=1, le=10)
     mmr_lambda: float = Field(default=0.7, ge=0, le=1)

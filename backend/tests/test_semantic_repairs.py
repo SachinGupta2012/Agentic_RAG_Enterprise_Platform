@@ -455,21 +455,22 @@ def test_comparison_preserves_named_products_actions_and_presentation_constraint
     assert len(paired) == 1 and requirements(paired[0].text) == ["Atlas 2.1", "Amber Plus"]
 
 
-def test_ticket_comparison_reserves_evidence_for_both_sides_in_one_search(monkeypatch):
+def test_ticket_comparison_reserves_branch_slots_and_keeps_explicit_limit(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
     from app.agents import graph
     from app.agents.state import OrchestrationRequest
+    from app.core.io_budget import RunBudget
     from app.retrieval.schemas import RetrievalFilters
 
     query = "Compare the historical recommendations for the amber inlet and the cobalt valve"
-    issues = ["amber inlet", "amber inlet", "ordinary problem", "cobalt valve"]
+    issues = ["amber inlet"] * 3 + ["cobalt valve"] * 3
     calls = []
 
     def search(store, request):
-        calls.append(request.top_k)
-        hits = [SimpleNamespace(ticket_id=str(i)) for i in range(len(issues[: request.top_k]))]
+        calls.append((request.query, request.top_k))
+        hits = [SimpleNamespace(ticket_id=str(i)) for i in range(len(issues))]
         result = SimpleNamespace(hits=hits, retrieval_mode="hybrid_rrf", collection="tickets")
         return result, {
             h.ticket_id: {
@@ -485,14 +486,261 @@ def test_ticket_comparison_reserves_evidence_for_both_sides_in_one_search(monkey
     data = SimpleNamespace(
         query=query, request=OrchestrationRequest(query=query), retrieval_target="ticket"
     )
-    context = Mock(filters=RetrievalFilters())
+    context = Mock(filters=RetrievalFilters(), budget=RunBudget(60, 1, 2000))
     sources, ranks, _, _ = graph._ticket_evidence(data, context)
-    assert calls == [12] and len(sources) == 3
+    assert calls == [
+        ("the historical recommendations for the amber inlet", 20),
+        ("the historical recommendations for the cobalt valve", 20),
+    ]
+    assert len({s.ticket_id for s in sources}) == len(sources) == 6
     assert [s.subject for s in sources[:2]] == ["amber inlet", "cobalt valve"]
     assert set(ranks) == {s.ticket_id for s in sources} and ranks["3"] == 4
     data.request = OrchestrationRequest(query=query, top_k=2)
     sources, _, _, _ = graph._ticket_evidence(data, context)
-    assert calls == [12, 2] and len(sources) == 2
+    assert len(calls) == 4 and len(sources) == 2
+
+    calls.clear()
+
+    def missing_valve(store, request):
+        result, payloads = search(store, request)
+        if "cobalt" in request.query and request.mode != "sparse":
+            result.hits = []
+        assert request.filters.language == "en"
+        return result, payloads
+
+    monkeypatch.setattr(graph, "ticket_evidence", missing_valve)
+    context.filters = RetrievalFilters(language="en")
+    sources, _, _, _ = graph._ticket_evidence(data, context)
+    assert [s.subject for s in sources] == ["amber inlet", "cobalt valve"]
+    assert len(calls) == 3 and calls[-1][0] == "cobalt valve"
+
+
+def test_ticket_locator_fetches_only_the_requested_case_within_the_trusted_scope():
+    from contextlib import closing
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from qdrant_client import QdrantClient, models
+
+    from app.agents.graph import _ticket_evidence
+    from app.agents.state import OrchestrationRequest
+    from app.core.io_budget import RunBudget
+    from app.retrieval.schemas import RetrievalFilters, requested_ticket_ids
+    from app.retrieval.store import QdrantTicketStore
+
+    first = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+    second = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+    third = "cccccccc-cccc-4ccc-cccc-cccccccccccc"
+    assert requested_ticket_ids(f"Compare tickets {first} and {second}") == [first, second]
+    assert classify_retrieval_target(f"Compare tickets {first} and {second}") == "ticket"
+    assert requested_ticket_ids(f"What did the customer report about request trace {first}?") == []
+    with closing(QdrantClient(":memory:")) as client:
+        store = QdrantTicketStore(client=client, collection_name="synthetic")
+        client.create_collection("synthetic", vectors_config={})
+        for id_, lang, split in [
+            (first, "en", "retrieval"),
+            (second, "de", "retrieval"),
+            (third, "en", "excluded"),
+        ]:
+            client.upsert(
+                "synthetic",
+                [
+                    models.PointStruct(
+                        id=id_,
+                        vector={},
+                        payload={
+                            "agent_response": "Inspect the pressure gauge.",
+                            "language": lang,
+                            "split": split,
+                        },
+                    )
+                ],
+            )
+        context = SimpleNamespace(
+            store=store, filters=RetrievalFilters(language="en"), budget=RunBudget(60, 1, 2000)
+        )
+        for ticket_id, expected in [(first, [first]), (second, []), (third, [])]:
+            query = f"What did support recommend in ticket {ticket_id}?"
+            data = SimpleNamespace(
+                query=query, request=OrchestrationRequest(query=query), retrieval_target="ticket"
+            )
+            with patch.object(
+                store,
+                "search_with_payloads",
+                side_effect=AssertionError("unexpected vector search"),
+            ):
+                sources, _, mode, collection = _ticket_evidence(
+                    data, context, retry_empty_part=True
+                )
+            assert (mode, collection) == ("ticket_id", "synthetic")
+            assert [s.ticket_id for s in sources] == expected
+        context.filters = RetrievalFilters()
+        data.query = f"Compare tickets {first} and {second}"
+        with patch.object(store, "fetch_payloads", wraps=store.fetch_payloads) as read:
+            sources, _, mode, _ = _ticket_evidence(data, context)
+        assert [s.ticket_id for s in sources] == [first, second]
+        assert mode == "ticket_id"
+        read.assert_called_once_with([first, second], filters=context.filters)
+
+
+def test_citing_the_other_explicitly_requested_ticket_does_not_support_a_claim():
+    from app.generation.schemas import SupportedClaim
+    from app.generation.service import ticket_identity_rejection
+
+    a = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+    b = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+    question = {"P1": f"Compare tickets {a} and {b}"}
+    evidence = {"S1": SOURCE.model_copy(update={"ticket_id": b})}
+    claim = SupportedClaim(
+        text=f"For ticket {a}, inspect the filter.",
+        evidence=[{"source_id": "S1", "quote": "Inspect the filter."}],
+    )
+    assert ticket_identity_rejection("P1", question, claim, evidence) == "wrong_ticket_identity"
+
+
+def test_history_comparison_rejects_an_action_attributed_to_the_wrong_ticket():
+    query = "Compare Amber inlet and Cobalt relay historical cases"
+    sources = [
+        SOURCE.model_copy(
+            update={
+                "ticket_id": identity,
+                "subject": subject,
+                "customer_query": subject,
+                "resolution": action,
+            }
+        )
+        for identity, subject, action in (
+            ("amber", "Amber inlet", "Clean the intake filter."),
+            ("cobalt", "Cobalt relay", "Replace the circuit fuse."),
+        )
+    ]
+    for name, expected in (("Amber", "unverified_evidence"), ("Cobalt", "supported_claims")):
+        draft = {
+            "status": "answered",
+            "claims": [
+                {
+                    "request_part_id": "P1",
+                    "text": f"For {name}, replace the circuit fuse.",
+                    "evidence": [{"source_id": "S2", "passage_id": 1}],
+                }
+            ],
+            "unanswered_request_part_ids": [],
+        }
+        result = ResponseService(
+            settings(), {"groq": FakeChat(json.dumps(draft))}
+        ).generate_for_parts(query, [GenerationRequestPart(part_id="P1", text=query)], sources)
+        assert result.response.reason == expected
+
+
+def test_manifest_reference_requires_matching_owner_kind_and_target_name():
+    evidence = [
+        (
+            "Operations guide",
+            "kind: Monitor metadata: name: amber-probe spec: "
+            "targetRef: apiVersion: apps/v1 kind: Deployment name: coil-reader",
+        )
+    ]
+    q = "Identify the amber probe target Deployment"
+    answer = "The Monitor targets the Deployment named coil-reader."
+    assert grounding_rejection(q, answer, evidence) is None
+    assert grounding_rejection(q, answer.replace("coil-reader", "relay-reader"), evidence)
+    assert grounding_rejection(q.replace("amber", "cobalt"), answer, evidence)
+    assert grounding_rejection(q, answer + " It also deletes the logs.", evidence)
+
+
+def test_two_plausible_tickets_with_different_requests_do_not_establish_one_cases_reply():
+    from app.generation.schemas import SupportedClaim
+    from app.generation.service import ticket_identity_rejection
+
+    texts = ["Provide the serial number.", "Provide the delivery date."]
+    sources = {
+        f"S{n}": SOURCE.model_copy(
+            update={
+                "ticket_id": str(n),
+                "subject": "Amber inlets",
+                "customer_query": "The amber inlet is leaking.",
+                "resolution": text,
+            }
+        )
+        for n, text in enumerate(texts, 1)
+    }
+    claim = SupportedClaim.model_validate(
+        {
+            "text": "For the Amber inlet, support requested the serial number.",
+            "evidence": [{"source_id": "S1", "quote": texts[0]}],
+        }
+    )
+    parts = {"P1": "Compare support replies for the Amber inlet versus the Cobalt relay."}
+    assert ticket_identity_rejection("P1", parts, claim, sources) == "ambiguous_ticket_identity"
+    assert ticket_identity_rejection("P1", parts, claim, {"S1": sources["S1"]}) is None
+
+
+def test_reported_request_recovers_only_the_matching_ticket_and_omitted_part_is_explicit():
+    question = "What did support request for the amber inlet ticket?"
+    sources = [
+        SOURCE.model_copy(
+            update={
+                "ticket_id": key,
+                "subject": subject,
+                "customer_query": subject,
+                "resolution": reply,
+            }
+        )
+        for key, subject, reply in (
+            ("a", "amber inlet pressure", "Please provide your instrument serial number."),
+            (
+                "b",
+                "cobalt outlet",
+                "Please provide your instrument serial number and station code.",
+            ),
+        )
+    ]
+    parts = [
+        GenerationRequestPart(part_id="P1", text=question),
+        GenerationRequestPart(part_id="P2", text="When was it replaced?"),
+    ]
+    for text, reason in (
+        ("Support asked for the instrument serial number.", "supported_claims"),
+        ("Support asked for the instrument serial number and station code.", "unverified_evidence"),
+    ):
+        draft = {
+            "status": "answered",
+            "claims": [
+                {
+                    "request_part_id": "P1",
+                    "text": text,
+                    "evidence": [
+                        {"source_id": "S1", "passage_id": 1},
+                        {"source_id": "S2", "passage_id": 1},
+                    ],
+                }
+            ],
+            "unanswered_request_part_ids": [],
+        }
+        result = ResponseService(
+            settings(), {"groq": FakeChat(json.dumps(draft))}
+        ).generate_for_parts(question, parts, sources)
+        assert result.response.reason == reason
+        if result.response.claims:
+            assert result.unanswered_part_ids == {"P2"}
+            assert [e.source_id for e in result.response.claims[0].evidence] == ["S1"]
+
+
+def test_context_expands_within_parent_and_preserves_fences_and_tables():
+    from app.documents.answering import evidence_passages
+    from app.documents.windows import expanded_window, section_windows
+
+    code = "```shell\nexample run \\\n  --target amber\n```"
+    table = "| Mode | Value |\n| ---- | ----- |\n| Safe | 40 ms |"
+    parent = "Before starting.\n" + code + "\n" + table + "\nAfter stopping."
+    windows = section_windows(parent, 5)
+    assert code in windows and table in windows
+    expanded = expanded_window(windows, windows.index(code), 200)
+    assert code in expanded and table in expanded and "After stopping" not in expanded
+    passages = evidence_passages(("Background note. " * 50) + "\n" + expanded, 45)
+    for block in (code, table):
+        assert any(block in p["text"] for p in passages)
+    assert all(len(p["text"]) <= 600 for p in passages)
 
 
 def test_historical_reply_and_walkthrough_route_to_the_requested_source():

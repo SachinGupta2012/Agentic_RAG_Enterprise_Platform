@@ -255,8 +255,24 @@ async def test_mixed_source_request_retrieves_each_collection_once() -> None:
     )
     assert status == 200 and result.outcome == "answered"
     assert len(store.requests) == len(documents.requests) == len(backend.calls) == 1
+    assert "operations policy" not in store.requests[0].query.lower()
+    assert "ticket 123" not in documents.requests[0].query.lower()
     assert result.qa_checks["request_part_completeness"] is True
     assert result.response and "+" in result.response.collection
+
+
+async def test_comparison_searches_each_document_subject_in_its_own_branch() -> None:
+    documents = DocumentRetrieverStub()
+    _, _, store, backend = await run(
+        query="Compare the scanner calibration manual versus the relay inspection manual.",
+        document_retriever=documents,
+        investigation_enabled=False,
+    )
+    assert [r.query for r in documents.requests] == [
+        "the scanner calibration manual",
+        "the relay inspection manual",
+    ]
+    assert not store.requests and len(backend.calls) == 1
 
 
 async def test_no_ticket_evidence_recovers_once_from_documents() -> None:
@@ -308,7 +324,11 @@ async def test_supported_parts_are_answered_or_explicitly_clarified_in_one_call(
     assert result.qa_checks["request_part_completeness"] is True
     assert "Clear your browser cache." in result.response.answer
     assert "not have enough verified ticket evidence" in result.response.answer
-    assert len(store.requests) == store.fetches == len(backend.calls) == 1
+    assert [r.query for r in store.requests] == [
+        "Explain the browser-cache action",
+        "explain the sign-in action",
+    ]
+    assert len(backend.calls) == 1 and len(result.response.sources) == 1
 
 
 async def test_qa_rejects_mixed_answer_when_required_decline_is_missing(

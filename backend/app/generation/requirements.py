@@ -76,12 +76,59 @@ def comparison_modifier(text: str) -> bool:
     )
 
 
+def case_terms(text: str) -> set[str]:
+    """Issue descriptors for matching a historical case, excluding request framing."""
+    framing = {
+        "compare",
+        "what",
+        "historical",
+        "support",
+        "reply",
+        "replies",
+        "case",
+        "cases",
+        "ticket",
+        "tickets",
+        "requested",
+        "recommendations",
+        "suggestions",
+        "diagnostics",
+        "instructions",
+        "information",
+        "specific",
+        "including",
+        "distinct",
+        "please",
+        "asked",
+        "did",
+        "provide",
+        "details",
+        "one",
+        "other",
+        "two",
+        "both",
+        "suspects",
+        "follows",
+        "suggested",
+        "steps",
+        "different",
+    }
+    return terms(text) - framing
+
+
 def requirements(text: str) -> list[str]:
     """Keep policy parts intact; split their explicit subjects, fields or ordered steps."""
     text = text.strip(" .?!")
     head, separator, tail = text.rpartition(";")
     if separator and comparison_modifier(tail):
         text = head.strip()
+    paired_cases = re.search(
+        r"\b(?:two|both)\b[^:?!]*:\s*(?:one|the first)\s+(.+?)"
+        r"[,;]\s*(?:the other|the second)\s+(.+?)(?:[.?!]\s+[A-Z]|$)",
+        text,
+    )
+    if paired_cases:
+        return [part.strip() for part in paired_cases.groups()]
     # Repeated prepositions also identify two explicit subjects, including
     # within a question introduced by background about both cases.
     paired = re.split(r"\s+and\s+for\s+", text, maxsplit=1, flags=re.I)

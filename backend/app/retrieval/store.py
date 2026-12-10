@@ -386,6 +386,8 @@ class QdrantTicketStore:
         self,
         ids: Sequence[str],
         batch_size: int | None = None,
+        *,
+        filters: RetrievalFilters | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Fetch stored payloads by point ID without reading vectors."""
 
@@ -394,18 +396,37 @@ class QdrantTicketStore:
             raise ValueError("batch_size must be at least 1")
 
         payloads: dict[str, dict[str, Any]] = {}
+        scope = build_filter(filters) if filters is not None else None
         try:
             for start in range(0, len(ids), size):
                 batch = list(ids[start : start + size])
-                points = self.client.retrieve(
-                    collection_name=self._collection,
-                    ids=batch,
-                    with_payload=True,
-                    with_vectors=False,
-                    **read_timeout(),
-                )
+                if scope is None:
+                    points = self.client.retrieve(
+                        collection_name=self._collection,
+                        ids=batch,
+                        with_payload=True,
+                        with_vectors=False,
+                        **read_timeout(),
+                    )
+                else:
+                    scoped_ids = models.Filter(
+                        must=[
+                            scope,
+                            models.HasIdCondition(has_id=list(batch)),
+                        ]
+                    )
+                    points, _ = self.client.scroll(
+                        collection_name=self._collection,
+                        scroll_filter=scoped_ids,
+                        limit=len(batch),
+                        with_payload=True,
+                        with_vectors=False,
+                        **read_timeout(),
+                    )
                 for point in points:
-                    payloads[str(point.id)] = dict(point.payload or {})
+                    payload = dict(point.payload or {})
+                    if filters is None or payload.get("split") == "retrieval":
+                        payloads[str(point.id)] = payload
         except UnexpectedResponse as exc:
             if getattr(exc, "status_code", None) == 404:
                 raise RetrievalCollectionMissing(

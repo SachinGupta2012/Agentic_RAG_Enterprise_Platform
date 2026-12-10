@@ -276,7 +276,16 @@ def evidence_clarification(
     missing: list[str] | None = None,
 ) -> str:
     if missing:
-        return "I could not verify the following requested information: " + "; ".join(missing) + "."
+        notice = (
+            "I could not verify the following requested information: " + "; ".join(missing) + "."
+        )
+        if corpus == "ticket" and re.search(
+            r"\b(?:tickets?|cases?|support|historical|repl(?:y|ies))\b", part.text, re.I
+        ):
+            notice += (
+                " A ticket ID or a detail unique to the case would help identify the right reply."
+            )
+        return notice
     if partial:
         return f'I could verify only part of this request: "{part.text}".'
     label = corpus + " " if corpus in {"ticket", "document"} else ""

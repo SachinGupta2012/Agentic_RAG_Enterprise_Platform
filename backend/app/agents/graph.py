@@ -6,11 +6,14 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import zip_longest
 from typing import Any
 from uuid import uuid4
 
@@ -45,8 +48,10 @@ from app.core.config import get_document_settings, get_settings
 from app.core.io_budget import BudgetExceeded, RunBudget, active_budget
 from app.documents.reranking import RerankerError
 from app.documents.retrieval import DocumentRetriever, FacetSearchRequest
+from app.documents.windows import expanded_window, section_windows
 from app.generation.coverage import observe_coverage, record_limited_repair
 from app.generation.requirements import (
+    case_terms,
     documented_steps,
     missing_requirements,
     representatives,
@@ -60,13 +65,20 @@ from app.generation.service import (
     ResponseService,
     TicketStore,
     bound_sources,
+    coverage_evidence,
     generation_context,
+    review_chunk_ids,
     ticket_evidence,
 )
 from app.observability import async_span, error, fields
 from app.providers.chat import ProviderError, ProviderNotConfigured, ProviderRateLimited
 from app.retrieval.pii import redact_pii
-from app.retrieval.schemas import RetrievalFilters, RetrievalSearchRequest
+from app.retrieval.schemas import (
+    RetrievalFilters,
+    RetrievalMode,
+    RetrievalSearchRequest,
+    requested_ticket_ids,
+)
 from app.retrieval.store import RetrievalError
 
 logger = logging.getLogger(__name__)
@@ -232,67 +244,210 @@ def refined_query(query: str) -> str:
     ).strip()
 
 
+def comparison_queries(question: str, facets: list[str]) -> list[str]:
+    search_queries = list(facets)
+    # A comparative predicate applies to both objects. Keep it on the
+    # second search as well, without adding the first product's name.
+    shared = re.match(r"^(.{3,100}?\b(?:for|about))\s+(.+)", facets[0], re.I)
+    if shared:
+        search_queries[1] = shared[1] + " " + re.sub(r"^for\s+", "", facets[1], flags=re.I)
+    else:
+        background = re.search(r"\b(?:two|both)\s+([^:?!]+):", question, re.I)
+        if background:
+            search_queries = [background[1] + ": " + f for f in facets]
+    return search_queries
+
+
 def _ticket_evidence(
-    data: WorkData, context: RunContext
+    data: WorkData, context: RunContext, *, reserved_reads: int = 0, retry_empty_part: bool = False
 ) -> tuple[list[EvidenceSource], dict[str, int], str, str]:
+    settings = get_settings()
     depth = data.request.top_k
-    pool_depth = depth
-    facets: list[str] = []
-    if "top_k" not in data.request.model_fields_set:
-        settings = get_settings()
-        if single_ticket_request(data.query):
-            depth = pool_depth = max(depth, settings.historical_ticket_top_k)
-        elif data.retrieval_target == "ticket" and re.search(
-            r"\b(?:compare|contrast|difference|differ|versus|"
-            r"(?:two|both)\b.{0,60}\b(?:cases|tickets|incidents|replies))\b",
-            data.query,
-            re.I,
-        ):
-            facets = requirements(data.query)
-            if len(facets) == 2:
-                pool_depth = max(
-                    depth,
-                    min(
-                        settings.ticket_comparison_candidate_limit,
-                        data.request.prefetch_limit or settings.retrieval_prefetch_limit,
-                    ),
-                )
-    result, payloads = ticket_evidence(
-        context.store,
-        RetrievalSearchRequest(
-            query=data.query,
-            top_k=pool_depth,
-            mode=data.request.mode,
-            prefetch_limit=data.request.prefetch_limit,
-            filters=context.filters.model_copy(deep=True),
-        ),
-    )
-    context.budget.remaining()
-    sources = [
-        EvidenceSource(
-            source_id="",
-            ticket_id=hit.ticket_id,
-            subject=str(payloads[hit.ticket_id].get("subject") or ""),
-            customer_query=str(payloads[hit.ticket_id].get("customer_query") or ""),
-            resolution=str(payloads[hit.ticket_id].get("agent_response") or ""),
+    explicit_limit = "top_k" in data.request.model_fields_set
+    facets = (
+        requirements(data.query)
+        if (
+            data.retrieval_target == "ticket"
+            and re.search(
+                r"\b(?:compare|contrast|difference|differ|versus|(?:two|both)\b.{0,60}\b(?:cases|tickets|incidents|replies))\b",
+                data.query,
+                re.I,
+            )
         )
-        for hit in result.hits
-        if payloads.get(hit.ticket_id, {}).get("split") == "retrieval"
-    ]
-    if len(sources) > depth and len(facets) == 2:
-        first = representatives(facets, [f"{s.subject} {s.customer_query}" for s in sources])
-        order = dict.fromkeys([*first, *range(len(sources))])
-        sources = [sources[i] for i in order][:depth]
-    selected = {s.ticket_id for s in sources}
+        else []
+    )
+    branches = facets if len(facets) == 2 and all(len(f) >= 3 for f in facets) else [data.query]
+    ticket_ids = requested_ticket_ids(data.query)
+    if ticket_ids and all(any(i in branch.lower() for i in ticket_ids) for branch in branches):
+        # Both locators are already known. Fetch them together under the caller's scope.
+        branches = [data.query]
+    comparison = len(branches) == 2
+    search_queries = list(branches)
+    if comparison:
+        search_queries = comparison_queries(data.query, facets)
+        pool_depth = min(
+            settings.ticket_comparison_candidate_limit,
+            data.request.prefetch_limit or settings.retrieval_prefetch_limit,
+        )
+        if not explicit_limit:
+            depth = settings.ticket_comparison_branch_slots * len(branches)
+    else:
+        if not explicit_limit and single_ticket_request(data.query):
+            depth = max(depth, settings.historical_ticket_top_k)
+        pool_depth = depth
+
+    pools: list[list[EvidenceSource]] = []
+    ranks: dict[str, int] = {}
+    modes: list[str] = []
+    collection = ""
+
+    def search(branch: str, search_mode: RetrievalMode) -> list[EvidenceSource]:
+        nonlocal collection
+        exact_ids = [i for i in ticket_ids if i in branch.lower()][:depth]
+        if exact_ids:
+            # A customer-supplied ticket ID is a locator; other customers' tickets
+            # cannot substitute for an inaccessible or missing record.
+            payloads = context.store.fetch_payloads(exact_ids, filters=context.filters)
+            ordered_ids = exact_ids
+            modes.append("ticket_id")
+            collection = getattr(context.store, "collection_name", settings.qdrant_collection)
+        else:
+            result, payloads = ticket_evidence(
+                context.store,
+                RetrievalSearchRequest(
+                    query=branch,
+                    top_k=pool_depth,
+                    mode=search_mode,
+                    prefetch_limit=data.request.prefetch_limit,
+                    filters=context.filters.model_copy(deep=True),
+                ),
+            )
+            ordered_ids = [h.ticket_id for h in result.hits]
+            modes.append(result.retrieval_mode)
+            collection = result.collection
+        context.budget.remaining()
+        pool = []
+        for rank, ticket_id in enumerate(ordered_ids, 1):
+            payload = payloads.get(ticket_id, {})
+            if payload.get("split") != "retrieval" or not payload.get("agent_response"):
+                continue
+            observe_coverage("ticket_pool", str(payload["agent_response"]), ticket_id)
+            ranks[ticket_id] = min(rank, ranks.get(ticket_id, rank))
+            pool.append(
+                EvidenceSource(
+                    source_id="",
+                    ticket_id=ticket_id,
+                    subject=str(payload.get("subject") or ""),
+                    customer_query=str(payload.get("customer_query") or ""),
+                    resolution=str(payload["agent_response"]),
+                )
+            )
+        return pool
+
+    for branch in search_queries:
+        if context.budget.reads >= context.budget.read_limit - reserved_reads:
+            pools.append([])
+            continue
+        pools.append(search(branch[:2000], data.request.mode))
+
+    if comparison:
+        # Ticket subjects identify the case. A common answer or similar remedy
+        # alone cannot identify which historical reply was requested.
+        identifiers = [case_terms(f) for f in branches]
+        native = [list(pool) for pool in pools]
+        for idx, pool in enumerate(pools):
+            if any(i in search_queries[idx].lower() for i in ticket_ids):
+                continue
+            focus = identifiers[idx] - identifiers[1 - idx]
+            # Look for the issue descriptors together in one ticket. A union
+            # across different customers would conceal a missing case.
+            if not focus or any(
+                focus <= case_terms(s.subject + " " + s.customer_query) for s in pool
+            ):
+                continue
+            if context.budget.reads + 1 > context.budget.read_limit - reserved_reads:
+                break
+            focused = " ".join(
+                w
+                for w in re.findall(r"[\w.]+(?:[-][\w.]+)*", branches[idx])
+                if case_terms(w) & focus
+            ).strip()
+            if len(focused) < 3:
+                continue
+            retry_mode = data.request.mode
+            if "mode" not in data.request.model_fields_set and retry_mode == "hybrid":
+                retry_mode = "sparse"
+            if retry_mode == data.request.mode and focused.casefold() == branches[idx].casefold():
+                continue
+            present = {s.ticket_id for s in pool}
+            pool.extend(s for s in search(focused, retry_mode) if s.ticket_id not in present)
+
+        metadata = {
+            s.ticket_id: case_terms(s.subject + " " + s.customer_query)
+            for pool in pools
+            for s in pool
+        }
+        frequencies = Counter(word for words in metadata.values() for word in words)
+        for idx, pool in enumerate(pools):
+            focus = identifiers[idx] - identifiers[1 - idx] or identifiers[idx]
+            weights = {
+                w: math.log1p(len(metadata) / frequencies[w]) for w in focus if w in frequencies
+            }
+            scores = []
+            for source in pool:
+                linked = focus & metadata[source.ticket_id]
+                reply = case_terms(source.resolution)
+                score = sum(weights[w] * (1 + (w in reply)) for w in sorted(linked))
+                scores.append((score, source))
+            # Stable ties retain native order; retry-only hits started at the tail.
+            pool[:] = [
+                source for _, source in sorted(scores, key=lambda pair: pair[0], reverse=True)
+            ]
+            # Reserve places for both a case-identity match and the native semantic
+            # leader. Pure lexical ranking can drop a relevant paraphrase.
+            backed = [s for s in native[idx] if focus & metadata[s.ticket_id]]
+            if pool and backed and pool[0].ticket_id != backed[0].ticket_id:
+                leader = backed[0]
+                pool.remove(leader)
+                pool.insert(1, leader)
+
+        selected: dict[str, EvidenceSource] = {}
+        for _ in range(settings.ticket_comparison_branch_slots):
+            for idx, pool in enumerate(pools):
+                if len(selected) >= depth:
+                    break
+                available = [s for s in pool if s.ticket_id not in selected]
+                focus = identifiers[idx] - identifiers[1 - idx]
+                choice = next((s for s in available if focus & metadata[s.ticket_id]), None)
+                if choice is None and available:
+                    choice = available[0]
+                if choice is not None:
+                    selected[choice.ticket_id] = choice
+        sources = list(selected.values())
+    else:
+        sources = pools[0]
+        if (
+            retry_empty_part
+            and not ticket_ids
+            and not sources
+            and modes
+            and context.budget.reads < context.budget.read_limit - reserved_reads
+            and data.request.mode == "hybrid"
+            and "mode" not in data.request.model_fields_set
+        ):
+            sources = search(branches[0], "sparse")
+    for source in sources:
+        chunks = section_windows(source.resolution, get_document_settings().retrieval_window_tokens)
+        if len(chunks) > 1:
+            winner = (representatives([data.query], chunks) or [0])[0]
+            source.resolution = expanded_window(
+                chunks, winner, get_document_settings().answer_chunk_chars
+            )
     return (
         sources,
-        {
-            hit.ticket_id: index
-            for index, hit in enumerate(result.hits, 1)
-            if hit.ticket_id in selected
-        },
-        result.retrieval_mode,
-        result.collection,
+        {s.ticket_id: ranks[s.ticket_id] for s in sources},
+        "+".join(dict.fromkeys(modes)),
+        collection,
     )
 
 
@@ -353,15 +508,24 @@ def _document_evidence(
     for index, ranked in enumerate(result.ranked, 1):
         candidate = ranked.candidate
         observe_coverage("candidate", candidate.text, candidate.source)
-        excerpt = document_window(
-            candidate.text, data.query, windows[index - 1], focus.get(index - 1, facets)
-        )
+        siblings = candidate.metadata.get("section_windows")
+        winner = candidate.metadata.get("window_index")
+        if isinstance(siblings, list) and isinstance(winner, int):
+            excerpt = expanded_window(
+                siblings, winner, max(windows[index - 1], len(candidate.text))
+            )
+        else:
+            excerpt = document_window(
+                candidate.text, data.query, windows[index - 1], focus.get(index - 1, facets)
+            )
         identity = (candidate.source, " ".join(excerpt.split()))
         if identity in seen:
             continue
         observe_coverage("excerpt", excerpt, candidate.source)
         seen.add(identity)
         citation_id = f"DOC:{candidate.chunk_id[:12]}"
+        if (chunk_ids := review_chunk_ids.get()) is not None:
+            chunk_ids[citation_id] = candidate.chunk_id
         ranks[citation_id] = index
         sources.append(
             EvidenceSource(
@@ -457,27 +621,82 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
     targets = (
         ("ticket", "document") if data.retrieval_target == "both" else (data.retrieval_target,)
     )
-    for source_target in targets:
-        if source_target == "ticket":
-            found, found_ranks, mode, collection = _ticket_evidence(data, context)
-            for source in found:
-                observe_coverage("candidate", source.resolution, source.ticket_id)
-                observe_coverage("excerpt", source.resolution, source.ticket_id)
-        else:
-            found, found_ranks, mode, collection = _document_evidence(data, context)
-        sources.extend(found)
-        ranks.update(found_ranks)
-        modes.append(mode)
-        collections.append(collection)
-    parts = [
-        facet
-        for p in data.request_parts
-        if p.disposition == "supported"
-        for facet in (selection_facets(p.text) or [p.text])
-    ]
-    sources = bound_sources(
-        prioritize_parts(parts, sources), context.generation.settings.context_chars
-    )
+    supported = [p for p in data.request_parts if p.disposition == "supported"]
+    batches: list[list[EvidenceSource]] = []
+    for target_index, source_target in enumerate(targets):
+        routed = [
+            p
+            for p in supported
+            if data.part_retrieval_targets.get(p.part_id) in {source_target, "both"}
+        ]
+        # Keep a single comparison's shared qualifiers when the parser has split
+        # its background from a trailing question. Explicitly routed independent
+        # requests go to their own corpus, with no secret or unsupported parts.
+        shared_comparison = bool(
+            len(targets) == 1
+            and re.search(r"\b(?:two|both)\b[^:?!]*:", data.query, re.I)
+            and len(requirements(data.query)) == 2
+        )
+        independent = bool(
+            routed and len(supported) > 1 and not shared_comparison and not data.investigations
+        )
+        jobs = (
+            [update(data, query=p.text, request_parts=[p]) for p in routed]
+            if independent
+            else [data]
+        )
+        if source_target == "document" and not data.investigations:
+            doc_jobs = []
+            for job in jobs:
+                facets = requirements(job.query)
+                if len(facets) == 2 and re.search(
+                    r"\b(?:compare|contrast|differ|difference|versus)\b", job.query, re.I
+                ):
+                    for facet in comparison_queries(job.query, facets):
+                        # Query-only branches do not change the request owners used by QA.
+                        doc_jobs.append(update(job, query=facet[:2000], request_parts=[]))
+                    independent = True
+                else:
+                    doc_jobs.append(job)
+            jobs = doc_jobs
+        for job_index, job in enumerate(jobs):
+            if context.budget.reads >= context.budget.read_limit:
+                break
+            pending = len(jobs) - job_index - 1 + len(targets) - target_index - 1
+            reserved = min(pending, max(0, context.budget.read_limit - context.budget.reads - 1))
+            if source_target == "ticket":
+                found, found_ranks, mode, collection = _ticket_evidence(
+                    job, context, reserved_reads=reserved, retry_empty_part=independent
+                )
+                for source in found:
+                    observe_coverage("candidate", source.resolution, source.ticket_id)
+                    observe_coverage("excerpt", source.resolution, source.ticket_id)
+            else:
+                found, found_ranks, mode, collection = _document_evidence(job, context)
+                if (
+                    independent
+                    and not found
+                    and context.budget.reads < context.budget.read_limit - reserved
+                ):
+                    focus = " ".join(w for w in re.findall(r"[\w.-]+", job.query) if case_terms(w))
+                    if len(focus) >= 3 and focus.casefold() != job.query.casefold():
+                        found, found_ranks, mode, collection = _document_evidence(
+                            update(job, query=focus), context
+                        )
+            batches.append(found)
+            ranks.update(found_ranks)
+            modes.append(mode)
+            collections.append(collection)
+    # Interleave each branch's first winner before admitting its lower hits.
+    seen = set()
+    for group in zip_longest(*batches):
+        for source in group:
+            if source is not None and source.ticket_id not in seen:
+                sources.append(source)
+                seen.add(source.ticket_id)
+    if len(batches) > 1 and "top_k" in data.request.model_fields_set:
+        sources = sources[: data.request.top_k]
+    sources = bound_sources(sources, context.generation.settings.context_chars)
     issues: dict[str, set[str]] = {}
     for source in sources:
         if not source.ticket_id.startswith("DOC:") and len(source.customer_query) >= 20:
@@ -495,7 +714,8 @@ def retrieval(data: WorkData, context: RunContext) -> WorkData:
     target: Node = "resolution"
     outcome = data.outcome
     if not sources or variance:
-        target = "investigation" if can_investigate(data, context) else "end"
+        exact_miss = not sources and modes and all(mode == "ticket_id" for mode in modes)
+        target = "investigation" if not exact_miss and can_investigate(data, context) else "end"
         outcome = None if target == "investigation" else "escalated"
     return update(
         data,
@@ -661,7 +881,8 @@ def qa(data: WorkData, context: RunContext) -> WorkData:
         and all(
             evidence.source_id in sources
             and len(" ".join(evidence.quote.split())) >= 12
-            and " ".join(evidence.quote.split()) in sources[evidence.source_id].resolution
+            and " ".join(evidence.quote.split())
+            in " ".join(sources[evidence.source_id].resolution.split())
             for evidence in claim.evidence
         )
         for claim in draft.claims
@@ -689,7 +910,7 @@ def qa(data: WorkData, context: RunContext) -> WorkData:
             gap := missing_requirements(
                 p.text,
                 [
-                    (c.text, " ".join(e.quote for e in c.evidence))
+                    (c.text, coverage_evidence(p.text, c, sources))
                     for owner, c in zip(data.claim_owners, draft.claims, strict=False)
                     if owner == p.part_id
                 ],
