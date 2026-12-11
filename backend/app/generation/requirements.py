@@ -64,8 +64,8 @@ def terms(value: str) -> set[str]:
 def comparison_modifier(text: str) -> bool:
     """Recognize presentation instructions that add no separate evidence request."""
     objects = (
-        r"(?:the |their |both )?(?:[\w]+-specific )?"
-        r"(?:answers|cases|examples|procedures|recommendations|remedies|settings|steps)"
+        r"(?:the |their |both |each )?(?:[\w]+-specific )?"
+        r"(?:answers?|cases?|examples?|procedures?|recommendations?|remedies|replies|reply|settings?|steps?)"
     )
     return bool(
         re.fullmatch(
@@ -137,7 +137,7 @@ def requirements(text: str) -> list[str]:
         if len(before) > 1 and before[-1].strip() and paired[1].strip():
             return [before[-1].strip(), paired[1].strip()]
     introduction = re.search(
-        r"^(?:compare|contrast|distinguish)\s+|\bdifference(?:s)? between\s+", text, re.I
+        r"^(?:compare|contrast|distinguish)\s+|\b(?:differences?|differs?) between\s+", text, re.I
     )
     if introduction:
         body = text[introduction.end() :]
@@ -150,9 +150,11 @@ def requirements(text: str) -> list[str]:
             ):
                 continue
             if left and right:
+                if link[1].lower() == "and" and "," in left:
+                    return [p.strip() for p in (*left.split(","), right) if p.strip()]
                 return [left, right]
     comparison = re.search(
-        r"^how (?:do|does) (.+?) differ from (.+)$|^how (?:do|does) (.+?) and (.+?) differ\b.*$|^(.+?)\s+(?:versus|vs\.?)\s+(.+)$",
+        r"^how (?:do|does) (.+?) differ from (.+)$|^how (?:do|does) (.+?) and (.+?) differ\b.*$|^(.+?)\s+(?:versus|vs\.?|compared (?:with|to))\s+(.+)$",
         text,
         re.I,
     )
@@ -209,6 +211,13 @@ def documented_steps(question: str, passages: Sequence[str]) -> list[str]:
     if not re.search(r"\b(?:how|steps|procedure|instructions)\b", question, re.I):
         return []
     for passage in passages:
+        # Numbered Markdown instructions have the same ordering semantics as
+        # explicit "Step N" headings. Keep a list within its own source block.
+        ordered = re.search(r"(?m)^(?:[ \t]*\d+[.)][ \t]+[^\n]+(?:\n|$)){2,}", passage)
+        if ordered and len(terms(question) & terms(passage[: ordered.start()])) >= 2:
+            items = re.findall(r"(?m)^[ \t]*(\d+)[.)][ \t]+([^\n]+)", ordered[0])
+            if [int(number) for number, _ in items] == list(range(1, len(items) + 1)):
+                return [step.strip().rstrip(".") for _, step in items]
         steps = list(
             re.finditer(
                 r"\bstep\s+(\d+)\s*[:\u2013-]\s*([^\n.!?;:]{3,100}?)(?=[.!?;\n]|\s+step\s+\d+|$)",
@@ -228,11 +237,24 @@ def missing_requirements(
 ) -> list[str]:
     """Credit a facet only when a claim discusses it and its cited evidence supports it."""
     facets = list(dict.fromkeys([*requirements(text), *steps]))
-    sets = [terms(f) for f in facets]
-    counts = Counter(w for words in sets for w in words)
     comparative = bool(
-        re.search(r"\b(?:compare|contrast|difference|differ|versus|vs)\b", text, re.I)
+        re.search(r"\b(?:compared?|contrast|difference|differ|versus|vs)\b", text, re.I)
     )
+
+    def coverage_terms(facet: str) -> set[str]:
+        if not comparative:
+            # A shared target identifies the procedure. It does not perform
+            # the action: describing a worker cannot also credit its logs.
+            head = re.split(r"\s+(?:from|on|of|in)\s+", facet, maxsplit=1, flags=re.I)[0]
+            requested = re.match(r"^(?:get|retrieve|view|display|show)\s+(.+)", head, re.I)
+            if requested and terms(requested[1]):
+                return terms(requested[1])
+            if re.match(r"^wait\s+(?:for|until)\b", head, re.I):
+                return {"wait"}
+        return terms(facet)
+
+    sets = [coverage_terms(f) for f in facets]
+    counts = Counter(w for words in sets for w in words)
     subjects = set(counts) | {
         "both",
         "also",
@@ -243,7 +265,13 @@ def missing_requirements(
         "they",
         "have",
     }
-    supported = [terms(claim) & terms(evidence) for claim, evidence in claims]
+    supported = []
+    for claim, evidence in claims:
+        overlap = terms(claim) & terms(evidence)
+        # A validated manifest deployment may be expressed solely as a command.
+        if all(re.search(r"\bkubectl apply\s+-f\s+\S+", value) for value in (claim, evidence)):
+            overlap.add("deploy")
+        supported.append(overlap)
     missing = []
     for facet, words in zip(facets, sets, strict=True):
         distinct = {w for w in words if counts[w] == 1} or words

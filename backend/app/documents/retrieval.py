@@ -16,7 +16,7 @@ from app.documents.store import QdrantDocumentStore
 from app.documents.windows import section_windows
 from app.generation.coverage import coverage_probes, observe_coverage
 from app.generation.requirements import documented_steps, representatives, terms
-from app.observability import fields, span
+from app.observability import evidence_stage, fields, span
 from app.retrieval.pii import redact_pii
 
 
@@ -93,6 +93,7 @@ class DocumentRetriever:
                 candidate_k=candidate_k,
                 filters=request.filters,
             )
+            evidence_stage("document_candidates", ("DOC:" + c.chunk_id[:12] for c in retrieved))
         diversified = mmr_select(
             retrieved,
             limit=min(len(retrieved), max(request.top_k * 3, request.top_k)),
@@ -149,6 +150,7 @@ class DocumentRetriever:
             for item in diversified:
                 observe_coverage("mmr", item.text, item.source)
         with span("retrieval.rerank"):
+            evidence_stage("rerank_input", ("DOC:" + c.chunk_id[:12] for c in diversified))
             fields(candidates=len(diversified))
             ranked = self.reranker.rerank(
                 query,
@@ -169,6 +171,7 @@ class DocumentRetriever:
                     : request.top_k
                 ]
             fields(hits=len(ranked))
+            evidence_stage("rerank_selected", ("DOC:" + r.candidate.chunk_id[:12] for r in ranked))
         return DocumentRetrievalResult(
             query=query,
             ranked=ranked,

@@ -1,0 +1,72 @@
+# OpenTelemetry Collector Contrib 0.167.0, native localhost development.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+extensions:
+  basicauth/grafana:
+    client_auth:
+      username: ${env:GRAFANA_INSTANCE_ID}
+      password: ${env:GRAFANA_API_TOKEN}
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 192
+    spike_limit_mib: 32
+  filter/application:
+    error_mode: propagate
+    trace_conditions:
+      - 'resource.attributes["service.name"] != "agentic-rag-api" or not IsMatch(span.name, "^(http|persistence|workflow|generation|retrieval|validation|evidence)\\.")'
+    metric_conditions:
+      - 'resource.attributes["service.name"] != "agentic-rag-api" or not IsMatch(metric.name, "^(support|otel\\.sdk)\\.")'
+  filter/ai:
+    error_mode: propagate
+    trace_conditions:
+      - 'not IsMatch(span.name, "^(workflow|generation|retrieval|validation|evidence)\\.") and span.attributes["stream_trace_id"] == nil'
+  transform/langfuse:
+    trace_statements:
+      - 'set(span.attributes["langfuse.observation.metadata.stream_trace_id"], span.attributes["stream_trace_id"]) where span.attributes["stream_trace_id"] != nil'
+      - 'set(span.attributes["langfuse.observation.metadata.run_id"], span.attributes["run_id"]) where span.attributes["run_id"] != nil'
+  probabilistic_sampler:
+    sampling_percentage: 10
+  batch:
+    timeout: 1s
+    send_batch_size: 128
+    send_batch_max_size: 256
+exporters:
+  otlphttp/grafana:
+    endpoint: ${env:GRAFANA_OTLP_ENDPOINT}
+    auth:
+      authenticator: basicauth/grafana
+    timeout: 5s
+    sending_queue:
+      queue_size: 128
+    retry_on_failure:
+      max_elapsed_time: 60s
+  otlphttp/langfuse:
+    endpoint: ${env:LANGFUSE_HOST}/api/public/otel
+    headers:
+      Authorization: Bearer ${env:LANGFUSE_SECRET_KEY}
+      langfuse-project-id: ${env:LANGFUSE_PROJECT_ID}
+      x-langfuse-ingestion-version: "4"
+    timeout: 5s
+    sending_queue:
+      queue_size: 128
+    retry_on_failure:
+      max_elapsed_time: 60s
+service:
+  extensions: [basicauth/grafana]
+  pipelines:
+    traces/ai:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/application, filter/ai, transform/langfuse, batch]
+      exporters: [otlphttp/langfuse]
+    traces/ops:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/application, probabilistic_sampler, batch]
+      exporters: [otlphttp/grafana]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/application, batch]
+      exporters: [otlphttp/grafana]

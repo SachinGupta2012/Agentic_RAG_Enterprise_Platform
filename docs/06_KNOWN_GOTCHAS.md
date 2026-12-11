@@ -132,9 +132,9 @@ independent semantic judge.
 
 ## Observability and security
 
-### External tracing is not active
+### A cloud dashboard is empty
 
-`LANGFUSE_*` variables are placeholders. Do not assume traces are stored, searchable, or retained.
+The default exporter writes to the terminal. Cloud delivery requires collector mode and a running Collector with both destinations configured. Metrics export on a 30-second interval. Grafana receives a 10% trace sample by default. Check a missing run in Langfuse using its public trace ID. See [Tracing and observability](04_TRACING_AND_OBSERVABILITY.md).
 
 ### Authentication variables are placeholders
 

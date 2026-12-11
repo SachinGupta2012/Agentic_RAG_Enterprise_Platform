@@ -1,0 +1,20 @@
+groups:
+  - name: support-desk-v1
+    interval: 1m
+    rules:
+      - alert: SupportProviderFailures
+        expr: sum(increase(support_runs_total{reason=~"provider_quota|provider_unavailable|provider_configuration"}[15m])) >= 3
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Repeated generation provider failures"}
+      - alert: SupportDurableWriteFailure
+        expr: sum(increase(support_operations_total{operation="storage_error",stage=~"persistence[.](begin|finish|progress|fail|feedback|purge|rename|create)"}[5m])) > 0
+        labels: {severity: warning}
+        annotations: {summary: "A conversation write failed"}
+      - alert: SupportWorkflowLatency
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(support_duration_seconds_bucket{stage="workflow"}[15m]))) > 25
+          and sum(increase(support_duration_seconds_count{stage="workflow"}[15m])) >= 10
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Workflow P95 exceeds 25 seconds under sustained traffic"}

@@ -827,6 +827,7 @@ notebook = [
     { name = "jupyterlab" },
 ]
 observability = [
+    { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
 ]
 orchestration = [
@@ -858,7 +859,8 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11.0" },
     { name = "nbformat", marker = "extra == 'dev'", specifier = ">=5.10.0" },
     { name = "numpy", marker = "extra == 'data'", specifier = ">=1.26.0" },
-    { name = "opentelemetry-sdk", marker = "extra == 'observability'", specifier = ">=1.39,<2" },
+    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'observability'", specifier = ">=1.45.2,<2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'observability'", specifier = ">=1.45.2,<2" },
     { name = "pandas", marker = "extra == 'data'", specifier = ">=2.2.0" },
     { name = "pandas", marker = "extra == 'retrieval'", specifier = ">=2.2.0" },
     { name = "pdfplumber", marker = "extra == 'documents'", specifier = ">=0.11.0" },

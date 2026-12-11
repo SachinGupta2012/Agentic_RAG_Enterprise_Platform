@@ -424,6 +424,47 @@ def test_cloudflare_accepts_already_parsed_json_mode_response() -> None:
     assert json.loads(client.complete("system", "user").text) == json.loads(answer())
 
 
+@pytest.mark.parametrize(
+    ("extra", "seconds"),
+    [
+        ({}, 4),
+        ({"x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "9s"}, 9),
+        ({"x-ratelimit-remaining-requests": "0", "x-ratelimit-reset-requests": "2m"}, 120),
+    ],
+)
+def test_remote_limit_uses_advertised_wait(extra, seconds):
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(429, headers={"retry-after": "4", **extra})
+    )
+    chat = HTTPChatClient("groq", settings(), transport=transport)
+    with pytest.raises(ProviderRateLimited) as error:
+        chat.complete("system", "test")
+    assert error.value.retry_after == seconds
+
+
+def test_success_with_exhausted_token_window_blocks_next_admission_until_reset() -> None:
+    clock = [0.0]
+    budget = RequestBudget(settings(), clock=lambda: clock[0])
+    calls = []
+
+    def success(request):
+        calls.append(request)
+        return httpx.Response(
+            200,
+            headers={"x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "17s"},
+            json={"choices": [{"message": {"content": "{}"}}], "usage": {"total_tokens": 20}},
+        )
+
+    chat = HTTPChatClient("groq", settings(), budget=budget, transport=httpx.MockTransport(success))
+    assert chat.complete("system", "question").usage["total_tokens"] == 20
+    with pytest.raises(ProviderRateLimited) as error:
+        budget.check_available()
+    assert error.value.retry_after == 17
+    clock[0] = 17
+    budget.check_available()
+    assert len(calls) == 1
+
+
 def test_quota_errors_and_timeouts_do_not_retry_or_expose_provider_body() -> None:
     calls: list[str] = []
 

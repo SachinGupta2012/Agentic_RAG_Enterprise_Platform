@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
+from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 if TYPE_CHECKING:
@@ -40,6 +43,34 @@ _FIELDS = frozenset(
         "total_tokens",
         "replay",
         "cache_hit",
+        "stage",
+        "branch",
+        "owners",
+        "corpus",
+        "source_count",
+        "part",
+        "claim_index",
+        "drafts",
+        "tokens_reserved",
+        "reported_tokens",
+        "usage_reports",
+        "investigations",
+        "repairs_skipped_budget",
+        "progress_observer_ms",
+        "partial_parts",
+        "unanswered_parts",
+        "answered_parts",
+        "claims_generated",
+        "claims_accepted",
+        "generator_abstained",
+        "missing_count",
+        "retry_after",
+        "prompt_version",
+        "graph_version",
+        "gen_ai.request.model",
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.output_tokens",
+        "langfuse.observation.type",
     }
 )
 
@@ -47,17 +78,32 @@ _FIELDS = frozenset(
 def local_provider() -> TracerProvider:
     from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter, SpanExporter
+    from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 
-    provider = TracerProvider(
-        resource=Resource({"service.name": "agentic-rag-api"}), shutdown_on_exit=False
-    )
+    from app.core.config import get_settings
+    from app.observability.metrics import OperationalMetrics, metric_provider
+
+    settings = get_settings()
+    resource = Resource({"service.name": "agentic-rag-api"})
+    provider = TracerProvider(resource=resource, sampler=ALWAYS_ON, shutdown_on_exit=False)
 
     # One searchable line per span. Export off the request path with a bounded queue.
     def format_span(record: ReadableSpan) -> str:
         return record.to_json(indent=None) + "\n"
 
-    provider.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter(formatter=format_span)))
+    exporter: SpanExporter
+    endpoint = ""
+    if settings.observability_export == "collector":
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+        endpoint = f"http://127.0.0.1:{settings.observability_collector_port}"
+        exporter = OTLPSpanExporter(endpoint=endpoint + "/v1/traces", timeout=2)
+    else:
+        exporter = ConsoleSpanExporter(formatter=format_span)
+    meters = metric_provider(resource, endpoint)
+    provider.add_span_processor(BatchSpanProcessor(exporter, meter_provider=meters))
+    provider.add_span_processor(OperationalMetrics(meters))
     return provider
 
 
@@ -86,6 +132,33 @@ def event(name: str) -> None:
         current.add_event(name, attributes)
 
 
+def evidence_stage(
+    stage: str, ids: Iterable[str], *, branch: int | None = None, sizes: Iterable[int] | None = None
+) -> None:
+    """Join selection stages without exporting identifiers, source paths or business text."""
+    if _tracer.get() is None:
+        return
+    unique = list(dict.fromkeys(ids))
+    with span("evidence.stage"):
+        fields(stage=stage, source_count=len(unique), branch=branch)
+        current = _span.get()
+        if current is not None and unique:
+            current.set_attribute(
+                "source_keys", [hashlib.sha256(i.encode()).hexdigest()[:24] for i in unique[:64]]
+            )
+            if sizes is not None:
+                current.set_attribute("source_chars", tuple(sizes)[:64])
+
+
+def claim_rejection(index: int, code: str, owner: str) -> None:
+    # Codes here are constants from the application validators, never exception text.
+    if _tracer.get() is not None:
+        with span("validation.rejection"):
+            fields(
+                claim_index=index, reason=code, part=owner if re.fullmatch(r"P\d+", owner) else None
+            )
+
+
 def error() -> None:
     if (current := _span.get()) is not None:
         from opentelemetry.trace import StatusCode
@@ -110,6 +183,11 @@ def span(name: str, *, server: bool = False) -> Iterator[None]:
         token = _span.set(current)
         try:
             yield
+        except HTTPException as exc:
+            fields(status=exc.status_code)
+            if exc.status_code >= 500:
+                error()
+            raise
         except Exception:
             error()
             raise

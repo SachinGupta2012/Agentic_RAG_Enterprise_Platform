@@ -173,10 +173,17 @@ These values are server-owned. Request payloads cannot override them.
 
 Judge settings are offline-only and do not affect runtime generation.
 
-## Local tracing
+## Observability
 
-`OBSERVABILITY_ENABLED` defaults to `false`. Enable it with the `observability`
-extra to export backend spans to the local terminal. See [Tracing and observability](04_TRACING_AND_OBSERVABILITY.md).
+| Setting | Purpose |
+| --- | --- |
+| `OBSERVABILITY_ENABLED` | Turns on traces and metrics. Defaults to false. |
+| `OBSERVABILITY_EXPORT` | Defaults to `console`. Select `collector` for loopback OTLP/HTTP. |
+| `OBSERVABILITY_COLLECTOR_PORT` | Defaults to 4318. Match the Collector receiver port if changed. |
+| `LANGFUSE_HOST`, `LANGFUSE_PROJECT_ID`, `LANGFUSE_SECRET_KEY` | Collector destination, project identifier and project secret for Langfuse OTLP ingestion. |
+| `GRAFANA_OTLP_ENDPOINT`, `GRAFANA_INSTANCE_ID`, `GRAFANA_API_TOKEN` | Collector destination, OTLP username and access policy token with metrics and traces write permissions. |
+
+Use the optional Python observability extra. Store the six hosted monitoring settings in the existing root `.env`. The Collector launch command loads that file. See [Tracing and observability](04_TRACING_AND_OBSERVABILITY.md).
 
 ## Reserved variables
 
@@ -184,7 +191,6 @@ The following variables are present for future phases but are not active runtime
 
 - `JWT_SECRET_KEY`, `JWT_ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES`,
   `REFRESH_TOKEN_EXPIRE_DAYS` — authentication is not implemented.
-- `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` — external tracing is not enabled.
 - `REDIS_URL` is an active compatibility alias for `VALKEY_URL`, not a reserved variable.
 
 Do not interpret configuration placeholders as implemented security or infrastructure.

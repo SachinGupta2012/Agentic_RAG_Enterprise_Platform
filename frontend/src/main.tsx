@@ -17,7 +17,8 @@ import {
   BookOpen,
   ChevronRight,
   Layers3,
-  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   MessageSquare,
   Moon,
   Plus,
@@ -42,6 +43,9 @@ const queryClient = new QueryClient({
 });
 function App() {
   const [mobile, setMobile] = useState(false),
+    [collapsed, setCollapsed] = useState(
+      () => localStorage.getItem("sidebar-collapsed") === "true",
+    ),
     [dark, setDark] = useState(localStorage.getItem("theme") === "dark");
   const [q, setQ] = useState(""),
     [err, setErr] = useState(""),
@@ -49,6 +53,24 @@ function App() {
   const [sources, setSources] = useState<Evidence[]>([]);
   const navigate = useNavigate(),
     cache = useQueryClient();
+  useEffect(() => {
+    const screen = window.matchMedia("(max-width: 730px)");
+    const close = () => setMobile(false);
+    const escape = (e: KeyboardEvent) => {
+      if (
+        e.key === "Escape" &&
+        !e.defaultPrevented &&
+        !document.querySelector("dialog[open], .conversation-menu")
+      )
+        close();
+    };
+    screen.addEventListener("change", close);
+    window.addEventListener("keydown", escape);
+    return () => {
+      screen.removeEventListener("change", close);
+      window.removeEventListener("keydown", escape);
+    };
+  }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     localStorage.setItem("theme", dark ? "dark" : "light");
@@ -78,14 +100,28 @@ function App() {
     }
   }
   return (
-    <div className="shell">
+    <div className={"shell" + (collapsed ? " collapsed" : "")}>
       <header className="top">
         <button
           className="mobile"
           aria-label="Toggle navigation"
+          aria-controls="workspace-navigation"
+          aria-expanded={mobile}
           onClick={() => setMobile(!mobile)}
         >
-          <Menu />
+          {mobile ? <PanelLeftClose /> : <PanelLeftOpen />}
+        </button>
+        <button
+          className="desktop-toggle"
+          aria-label={collapsed ? "Open sidebar" : "Close sidebar"}
+          aria-controls="workspace-navigation"
+          aria-expanded={!collapsed}
+          onClick={() => {
+            setCollapsed(!collapsed);
+            localStorage.setItem("sidebar-collapsed", String(!collapsed));
+          }}
+        >
+          {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
         </button>
         <span className="logo">
           <Layers3 />
@@ -101,7 +137,14 @@ function App() {
           {dark ? <Sun /> : <Moon />}
         </button>
       </header>
-      <aside className={mobile ? "shown" : ""}>
+      {mobile && (
+        <button
+          className="sidebar-backdrop"
+          aria-label="Close navigation"
+          onClick={() => setMobile(false)}
+        />
+      )}
+      <aside id="workspace-navigation" className={mobile ? "shown" : ""}>
         <Button disabled={busy} onClick={create}>
           <Plus />
           New conversation

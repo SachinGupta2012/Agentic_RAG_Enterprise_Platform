@@ -100,12 +100,55 @@ def evidence_passages(text: str, limit: int) -> list[EvidencePassage]:
             first = last = 0
         unit = text[start:end].strip()
         if len(unit) > 600:
-            if unit.startswith(("```", "~~~")) or any(
-                line.count("|") >= 2 for line in unit.splitlines()
-            ):
+            if unit.startswith(("```", "~~~")):
+                # A long shell listing can still supply independently citable,
+                # complete commands. Compound shell programs stay indivisible.
+                lines = unit.splitlines()
+                commands = [line.strip() for line in lines[1:-1] if line.strip()]
+                opening = re.fullmatch(r"(`{3,}|~{3,})(?:sh|bash|shell|console)?", lines[0])
+                if (
+                    opening
+                    and lines[-1].strip() == opening[1]
+                    and commands
+                    and all(
+                        12 <= len(line) <= 600
+                        and re.fullmatch(
+                            r"(?:\$ )?(?:kubectl|docker|helm|databricks|git) [\w./ :=,@%+\-]+",
+                            line,
+                        )
+                        for line in commands
+                    )
+                ):
+                    # Pack literal consecutive lines within the citation limit
+                    # so a long example doesn't consume one reference per line.
+                    group = ""
+                    for line in unit.splitlines(keepends=True)[1:-1]:
+                        if len((group + line).strip()) > 600:
+                            if group.strip():
+                                chunks.append(group.strip())
+                            group = ""
+                        group += line
+                    if group.strip():
+                        chunks.append(group.strip())
+                continue
+            if any(line.count("|") >= 2 for line in unit.splitlines()):
                 # An oversized indivisible block cannot be cited in this contract.
                 continue
-            chunks.extend(p["text"] for p in _prose_passages(unit, limit))
+            # Some indexed documents have flattened label/command lines. Put
+            # Begin each entry at its label so conditions stay with the command.
+            labels = re.finditer(
+                r"(?<!\S)[A-Z][^:\n.!?]{0,65}:\s+(?=(?:kubectl|docker|helm|databricks|git)\s+)",
+                unit,
+            )
+            starts = [0, *(m.start() for m in labels if m.start())]
+            entries = [
+                unit[a:b].strip() for a, b in zip(starts, [*starts[1:], len(unit)], strict=True)
+            ]
+            for entry in entries:
+                if len(entries) > 1 and len(entry) <= 600:
+                    chunks.append(entry)
+                else:
+                    chunks.extend(p["text"] for p in _prose_passages(entry, limit))
             continue
         if last == first:
             first = start

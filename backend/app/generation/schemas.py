@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from app.generation.config import Provider
 from app.retrieval.schemas import RetrievalSearchRequest
@@ -15,6 +15,7 @@ class ResponseRequest(RetrievalSearchRequest):
 
 
 class EvidenceSource(BaseModel):
+    _ranked_excerpt: str = PrivateAttr(default="")
     source_id: str
     ticket_id: str
     subject: str

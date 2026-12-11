@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     database_direct_url: SecretStr = SecretStr("")
     persistence_enabled: bool = False
     observability_enabled: bool = False
+    observability_export: Literal["console", "collector"] = "console"
+    observability_collector_port: int = Field(default=4318, ge=1, le=65535)
     stream_poll_seconds: float = Field(default=0.8, ge=0.2, le=10)
     stream_heartbeat_seconds: int = Field(default=12, ge=2, le=60)
     stream_max_clients: int = Field(default=12, ge=1, le=64)

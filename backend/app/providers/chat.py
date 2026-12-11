@@ -9,6 +9,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
 from urllib.parse import quote
 
@@ -256,13 +257,26 @@ class HTTPChatClient:
                     raise ProviderError(
                         "Generation request failed; remote completion is uncertain."
                     ) from exc
+                reset_delay = max(
+                    (
+                        duration(response.headers.get(f"x-ratelimit-reset-{unit}", "")) or default
+                        for unit, default in (("requests", 86400), ("tokens", 60))
+                        if response.headers.get(f"x-ratelimit-remaining-{unit}") == "0"
+                    ),
+                    default=0,
+                )
+                if reset_delay:
+                    self.budget.cooldown(reset_delay)
                 if response.status_code == 429:
-                    delay = max(60, duration(response.headers.get("retry-after", "60")))
-                    if response.headers.get("x-ratelimit-remaining-requests") == "0":
-                        delay = max(
-                            delay,
-                            duration(response.headers.get("x-ratelimit-reset-requests", "86400")),
-                        )
+                    retry = response.headers.get("retry-after", "")
+                    try:
+                        delay: float = max(1, int(retry))
+                    except ValueError:
+                        try:
+                            delay = max(1, parsedate_to_datetime(retry).timestamp() - time.time())
+                        except (TypeError, ValueError, OverflowError):
+                            delay = duration(retry) or 60
+                    delay = max(delay, reset_delay)
                     self.budget.cooldown(delay)
                     raise ProviderRateLimited(delay)
                 if response.status_code >= 500 and attempt == 0:
@@ -277,10 +291,6 @@ class HTTPChatClient:
                 if response.status_code != 200:
                     raise ProviderError(
                         f"Generation provider failed (HTTP {response.status_code})."
-                    )
-                if response.headers.get("x-ratelimit-remaining-requests") == "0":
-                    self.budget.cooldown(
-                        duration(response.headers.get("x-ratelimit-reset-requests", "86400"))
                     )
                 try:
                     body = response.json()

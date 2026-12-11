@@ -169,6 +169,9 @@ def grounding_rejection(
             # Bind a claim about the other side of a comparison to its own source.
             facets = requirements(question)
             target_terms = set().union(*(terms(target) for target in targets))
+            citation_terms: dict[str, set[str]] = {}
+            for locator, quote in citations:
+                citation_terms.setdefault(locator, set()).update(terms(quote))
             for facet in facets:
                 if any(f" {t} " in f" {_words(facet)} " for t in targets):
                     continue
@@ -179,8 +182,8 @@ def grounding_rejection(
                     len(focus) >= 2
                     and citations
                     and all(
-                        len(focus & terms(quote) & (focus if candidate else terms(claim))) >= 2
-                        for _, quote in citations
+                        len(focus & words & (focus if candidate else terms(claim))) >= 2
+                        for words in citation_terms.values()
                     )
                 ):
                     return None if candidate else assertion_rejection(claim, citations)
@@ -332,6 +335,12 @@ def assertion_rejection(claim: str, citations: list[tuple[str, str]]) -> str | N
         claim,
     )
     if len(clauses) < 2:
+        # A short standalone assertion needs supporting evidence too. Check
+        # against the cited text, never the user's question or the source title.
+        cited = " ".join(quote for _, quote in citations)
+        words = terms(claim)
+        if words and not words.intersection(terms(cited)):
+            return technical_rejection(claim, cited) or "no_claim_evidence_overlap"
         return None
     for clause in clauses:
         words = terms(clause)
@@ -426,14 +435,16 @@ def normalized(text: str) -> str:
 def supported_command(
     question: str, claim: str, citations: list[tuple[str, str]]
 ) -> tuple[str, int] | None:
-    """Keep a documented read-only invocation when its separate output assertion fails."""
+    """Keep documented commands from the same citation when an output assertion fails."""
     if not re.search(
         r"\b(?:how|command|check|view|inspect|retrieve|monitor|list|show)\b", question, re.I
     ):
         return None
-    for command in _COMMAND.findall(command_markup(claim)):
+    supported: dict[int, list[str]] = {}
+    for command in dict.fromkeys(_COMMAND.findall(command_markup(claim))):
         if not re.fullmatch(
-            r"(?:kubectl|helm|git|docker|databricks) (?:[\w-]+ )?(?:get|logs|describe|inspect|show|list|status) [\w./ =<>:-]+",
+            r"(?:kubectl|helm|git|docker|databricks) (?:[\w-]+ )?(?:get|logs|describe|inspect|show|list|status) [\w./ =<>:-]+"
+            r"|kubectl wait [\w./ =:-]+",
             command,
         ) or re.search(r"\b(?:secret|secrets|credentials?|tokens?|passwords?)\b", command, re.I):
             continue
@@ -445,8 +456,17 @@ def supported_command(
                 technical_rejection(fact, quote) is None
                 and grounding_rejection(question, fact, [(locator, quote)]) is None
             ):
-                return fact, index
-    return None
+                supported.setdefault(index, []).append(fact)
+    if not supported:
+        return None
+    # Keep citations local. A step from a different example cannot complete
+    # this procedure. Preserve draft order within the chosen citation.
+    index = max(supported, key=lambda i: len(supported[i]))
+    facts: list[str] = []
+    for fact in supported[index]:
+        if len(" ".join([*facts, fact])) <= 1200:
+            facts.append(fact)
+    return (" ".join(facts), index) if facts else None
 
 
 def cited_method_call(claim: str, citations: list[tuple[str, str]]) -> tuple[str, int] | None:
@@ -467,6 +487,20 @@ def cited_method_call(claim: str, citations: list[tuple[str, str]]) -> tuple[str
 
 def technical_rejection(claim: str, quotes: str) -> str | None:
     claim, quotes = normalized(command_markup(claim)), normalized(quotes)
+    # An excerpt can explicitly state a documentation limitation. Failing to
+    # retrieve a passage cannot establish a categorical statement about a manual.
+    for clause in re.split(r"(?<=[.!?;])\s+", claim):
+        if (
+            re.search(
+                r"\b(?:documentation|documents?|guide|manual|source)\s+(?:does not|do not|doesn't|don't|never)\s+"
+                r"(?:document|mention|describe|cover|list|explain|specify|provide|include|show)\b"
+                r"|\b(?:is|are) not documented (?:in|by)\b",
+                clause,
+                re.I,
+            )
+            and clause.casefold().strip(" .;") not in quotes.casefold()
+        ):
+            return "unverified_document_absence"
     if unsupported_guarantee(claim, quotes):
         return "unsupported_guarantee"
     # These ordinary prose abbreviations have the same shape as dotted field names.
@@ -491,9 +525,23 @@ def technical_rejection(claim: str, quotes: str) -> str | None:
         ):
             return "unsupported_http_operation"
     commands = _COMMAND.findall(claim)
-    for match in re.finditer(r"(?<![\x60\w])kubectl\s+wait\b([^\x60,;.\n]*)", claim):
+    plain = re.sub(r"`[^`]*`", " ", claim)
+    for match in re.finditer(
+        r"(?:^|\b(?:run|execute|use)\s+)(?P<command>(?:kubectl|databricks|helm|docker|git)\s+"
+        r"[a-z][\w-]*\b[^,;!?`]*?)(?=\.(?:\s|$)|[,;!?`]|$)"
+        r"|(?P<wait>\bkubectl\s+wait\b[^,;!?`]*?)(?=\.(?:\s|$)|[,;!?`]|$)",
+        plain,
+        re.I,
+    ):
+        invocation = match["command"] or match["wait"]
+        if not re.search(r"""['"\\]""", invocation):
+            invocation = invocation.partition(" (")[0]
+        if re.match(r"\S+\s+(?:to|for|with|is|can)\b", invocation, re.I):
+            continue
         commands.append(
-            re.split(r"\s+(?:to|until|then|which|where)\b", match[0], maxsplit=1)[0].strip()
+            re.split(r"\s+(?:to|until|then|which|where|whereas|and|or)\b", invocation, maxsplit=1)[
+                0
+            ].strip()
         )
     for command in commands:
         if re.match(r"^kubectl\s+wait\b", command) and not _wait_target(command):
@@ -555,6 +603,19 @@ def technical_rejection(claim: str, quotes: str) -> str | None:
 
 
 def _quantities(text: str, cpu: bool) -> str:
+    units = {"$": "dollar", "€": "euro", "£": "pound"}
+    text = re.sub(
+        r"([$€£])\s*(\d+(?:\.\d+)?)",
+        lambda m: format(Decimal(m[2]).normalize(), "f") + units[m[1]],
+        text,
+    )
+    text = re.sub(
+        r"\b(\d+(?:\.\d+)?)\s+(dollars?|euros?|pounds?|USD|EUR|GBP)\b",
+        lambda m: format(Decimal(m[1]).normalize(), "f") + m[2].lower().removesuffix("s"),
+        text,
+        flags=re.I,
+    )
+
     def convert(m: re.Match[str]) -> str:
         n, unit = Decimal(m[1]), m[2].casefold()
         if unit in {

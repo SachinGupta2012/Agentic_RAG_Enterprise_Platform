@@ -247,3 +247,120 @@ The two completed live smoke requests used one Groq call each, consumed 2,421 an
 The backend pytest command above passed 411 tests, with 13 integration tests deselected, the same two protected-data modules excluded and one pytest-asyncio deprecation warning. Ruff and mypy passed. Frontend tests were outside the changed code. Files changed for this repair were `backend/app/agents/{graph,request_parts}.py`, `backend/app/generation/{grounding,requirements,service}.py`, `backend/tests/{test_orchestration,test_semantic_repairs}.py`, `scripts/evaluate_golden.py` and this report.
 
 **Release decision remains on hold.** Both required replies reach the model for only three of eight comparisons. The live document answer also shows that verified statements can still leave out required details. Neither the targeted trace replay nor the automated tests establish end-to-end semantic acceptance.
+
+## Offline review of the ten manual retest questions
+
+The reviewer supplied ten prompts, expected answers and golden development IDs. The actual responses and run IDs from that session were unavailable locally. This review used the exact supplied wording for routing, recorded development runs for retrieval, and source-bound controls for claim validation. It made zero calls to Groq, Jina, Qdrant or Neon. It did not ingest documents or read held-out labels.
+
+| Current-code offline check | Checkpoint | After repairs |
+| --- | ---: | ---: |
+| User prompts routed to the expected collection | 7/10 | 10/10 |
+| Numbered prompts parsed identically to the unnumbered prompts | 0/10 | 10/10 |
+| Supported golden claims accepted by the claim guards | 16/18 | 17/18 |
+| Same claims rejected when their cited text was replaced with an unrelated sentence | 6/18 | 18/18 |
+
+The checkpoint for these comparisons is `ed6ec3a`. The last two rows measure the grounding and technical checks in isolation. The unrelated controls retain the source locator, so a topical filename alone cannot earn credit. One supported Redis worker-allocation claim still fails the example-applicability check. Lookalike tickets and near-miss technical details are harder than the unrelated controls.
+
+### Where the recorded evidence went
+
+These measurements come from the saved development search and pipeline traces for these IDs. Several golden prompts use different wording from the manual test. They describe the earlier run. Current hosted ranking and live answer quality need a separate retest.
+
+| Source / measurement | Dense | Sparse | Hybrid |
+| --- | ---: | ---: | ---: |
+| Document known-positive Recall@5 / MRR, five questions | .80 / .667 | 1.00 / .867 | 1.00 / 1.00 |
+| Ticket known-positive Recall@5 / MRR, four positive questions | .50 / .563 | .125 / .083 | .50 / .396 |
+
+The fee question has no known positive numeric answer and is excluded from positive recall. The saved document pipeline found 45 exact reference passages after fusion, retained 45 after MMR, 42 after ranking, 42 after excerpt selection and 29 across the passages delivered to generation. Each of those 29 was also present inside one citable passage. The five document questions had 10 required claim groups, of which 5 were complete after fusion and 4 after ranking, excerpting and delivery. The ticket trace first recorded the selected candidates. Three of eight supported groups were present there and all three survived into the prompt. That trace does not distinguish earlier ticket-pool loss from ranking loss.
+
+| Question | Required groups delivered in saved development trace | What to check in the live retest |
+| --- | ---: | --- |
+| D0010, Pod binding | 2/2 | Check all four scheduler steps. The saved trace delivered both groups. |
+| D0022, labels / annotations / selectors | 0/3 exact | All three definitions are present on slide 28. One shared reference contains a URL that the index redacts. All three groups depend on that same reference. |
+| D0074, Job with no running Pods | 1/2 | Both diagnostic questions now carry the scenario to document search. Check causes and all four commands. |
+| D0132, Redis Job procedure | 0/1 | Previously split across two ticket searches. Now one document request carries four explicit actions. All eight reference passages exist in local document chunks. |
+| D0202, indexed versus queue allocation | 1/2 | Both comparison subjects are now recognized. Source applicability can still reject the queue explanation. |
+| T0175, login follow-up | 2/2 | An older saved generation returned the browser actions but omitted further investigation. It covered 1/2 required groups despite passing QA. |
+| T0183, login diagnostics | 0/2 | Check browser version, error message and alternate device/browser against the cited case. |
+| T0203, two login cases | 0/2 | The newer eight-case retrieval trace delivered 1/2. The user's paraphrase previously went to documents and now goes to tickets. |
+| T0208, two network cases | 1/2 | The newer eight-case trace also delivered 1/2. The parser now recognizes the user's “compared with” construction. |
+| T0209, cancellation fee | No supported numeric amount | Withhold the amount. Check any statement about the contract or account against the cited reply. |
+
+A read-only parse and chunk check on the original local documents recovered 53/55 literal reference passages, or 54/55 when applying the index's URL redaction to the reference too. The live trace was not rescored with a different rubric. For the ten new submissions there is no measured generation completeness rate, strict success rate, quota failure rate or latency distribution.
+
+### Repairs and verification
+
+- Chat now preserves list boundaries, treats ordinals as formatting, carries scenario context into follow-up questions and preserves the shared subject of coordinated procedural steps. Retrieval and QA receive the same comparative facets.
+- When a selected excerpt plus its neighbors exceeds the prompt budget, packing prioritizes the ranked excerpt. An offline regression verifies that the winning passage survives a budget that cannot fit the surrounding text. Markdown numbered instructions now contribute explicit coverage requirements.
+- The validator checks single assertions for a connection to their cited text and allows passages with the same locator to establish comparison scope together. Checks for unsupported plain-text commands, monetary amounts and claims of documentation-wide absence reject reproduced false positives. These checks do not establish general semantic entailment.
+- A simulated provider limit with a four-second `Retry-After` previously forced a 60-second cooldown. The adapter now honors the advertised wait and any longer exhausted request/token reset. It still makes no immediate retry on HTTP 429. This cannot increase the hosted allowance.
+
+The changes are in `backend/app/agents/{graph,request_parts,source_router,state}.py`, `backend/app/generation/{grounding,requirements,schemas,service}.py`, `backend/app/providers/chat.py`, `backend/tests/{test_generation,test_semantic_repairs}.py` and `scripts/evaluate_golden.py`. The offline backend suite passed 421 tests, deselected 13 integration tests and excluded `test_preprocessing.py` and `test_legacy_cleanup.py` under the data-access boundary. There was one pytest-asyncio deprecation warning. Ruff, mypy and `git diff --check` passed.
+
+To reproduce the saved stage counts and isolated controls on Windows, use a new output filename for each control run.
+
+```powershell
+$env:PYTHONPATH = 'backend;scripts'
+$caseArgs = 'D-0010','D-0022','D-0074','D-0132','D-0202','T-0175','T-0183','T-0203','T-0208','T-0209' | ForEach-Object { '--case-id'; 'GOLD-' + $_ }
+uv run --no-sync python scripts/evaluate_golden.py --archive data/golden_rag_dev_validation_334.zip --output data/interim/golden-334-dev-stages-final.jsonl --split development @caseArgs
+uv run --no-sync python scripts/evaluate_golden.py --archive data/golden_rag_dev_validation_334.zip --output data/interim/golden-334-dev-retrieval.jsonl --split development @caseArgs
+uv run --no-sync python scripts/evaluate_golden.py --archive data/golden_rag_dev_validation_334.zip --output data/interim/live-ten-offline-claim-controls-repeat.jsonl --split development --claim-controls @caseArgs
+uv run --no-sync pytest -q -m "not integration" --ignore=backend/tests/test_preprocessing.py --ignore=backend/tests/test_legacy_cleanup.py
+```
+
+## December 10 live chat review and offline repair verification
+
+The ten matching persisted conversations were read in a read-only transaction. The outcomes below refer to the user's live test before these repairs. The offline replays use only development evidence, saved development candidate pools and synthetic controls. No new generation requests, index writes or held-out evaluations were run.
+
+| Live question | What the user received | Assessment against the supplied expectations |
+| --- | --- | --- |
+| 1. Pod binding | The watch, filters, binding submission and PodScheduled update, with a matching slide citation | Complete |
+| 2. Labels, annotations and selectors | All three definitions, with a citation containing all three | Complete |
+| 3. Job with no running Pods | All three causes and all four diagnostic commands from the same cited excerpt | Complete |
+| 4. Redis Job commands | Only describe. The answer warned about deploy and wait but overlooked logs. The citation included the apply and wait commands and ended at the logs verb. | Partial |
+| 5. Indexed and queued work | The fixed-versus-dynamic distinction, leasing, completion and queue-empty behavior. The cited source also contained the example's range calculation, which the answer omitted. | Useful comparison, partial under the supplied detailed expectation |
+| 6. Browser login follow-up | Clear cookies and restart. The cited historical reply supports this advice. The alternative browser and subsequent investigation were missing. | Partial, with credit for the alternative source |
+| 7. Login diagnostics | No verified answer. The recorded development searches missed the reference ticket in all three top-five lists. | Incorrect full abstention against the development sources |
+| 8. Browser versus Redis login | No verified answer. One of the two reference groups reached the prompt in the saved development trace. | Incorrect full abstention against the development sources |
+| 9. Network outage versus Ubiquiti | Errors and logs from a broader system-outage ticket, plus a notice about the missing Ubiquiti case. The citation supports the request in that ticket. It does not establish the full requested comparison. | Incomplete, with uncertain first-case attribution |
+| 10. Cancellation fee | No amount invented. The model abstained and omitted the documented contract condition and account review. | Correct withholding of the number, incomplete explanation |
+
+Strict coverage on the ten saved answers was **3/10** on this review. The API recorded seven answered and three escalated. All ten used one model call, with zero provider failures and zero investigations. The provider reported 26,278 total tokens. Mean workflow time was 9.85 seconds. The progress observer recorded a mean 6.18 seconds, which can overlap workflow execution. Browser delivery timings were not available in this sample. The free-tier repair check skipped a second draft on questions 7, 8 and 10. This counter does not establish a remote provider outage.
+
+### Where evidence was lost
+
+These are prior development traces for corresponding golden questions. Phrasing can differ from the live chats. Recall is known-positive source Recall@5. Final coverage counts groups with all literal reference spans in the delivered passages. Q8 and Q9 use the newer saved comparison-stage trace. The literal check can miss redacted text and equivalent evidence. For example, the actual answer and citation for Q2 establish all three definitions.
+
+| Question | Dense / sparse / hybrid recall | Reference groups delivered |
+| --- | --- | --- |
+| 1 | 1 / 1 / 1 | 2/2 |
+| 2 | 1 / 1 / 1 | 0/3 literal |
+| 3 | 1 / 1 / 1 | 1/2 literal |
+| 4 | 0 / 1 / 1 | 0/1 full four-command group |
+| 5 | 1 / 1 / 1 | 1/2 |
+| 6 | 1 / 0 / 1 | 2/2 |
+| 7 | 0 / 0 / 0 | 0/2 |
+| 8 | 0.5 / 0 / 0.5 | 1/2 |
+| 9 | 0.5 / 0.5 / 0.5 | 1/2 |
+| 10 | 1 / 1 / 1 | 1/1 |
+
+The archived candidate, excerpt and delivered group counts were equal within each row. This coarse measure misses commands split between two citation passages. For Q4, replaying the normalized original source starting at the opening sentence of the stored citation reproduced the cut between the logs verb and its Pod operand. For Q7 and Q8, the live records retain the final validation failure, but do not retain rejected drafts or all ranker inputs. A single historical rejection rule cannot be identified from those records. For Q10, the live reason explicitly identifies generator abstention. The development replay delivered the reference evidence, but the delivered live prompt is unavailable.
+
+### Changes and controlled measurements
+
+| Check on identical inputs | Before | After |
+| --- | --- | --- |
+| Reference tickets surviving selection in eight saved two-branch candidate pools, six final slots | 10/16 | 11/16 |
+| Comparisons retaining both reference tickets in those pools | 3/8 | 4/8 |
+| Complete Redis commands available as individually citable spans in the source replay | 3/4 | 4/4 |
+| Missing actions reported by QA on the unchanged Q4 answer | 2/3 | 3/3 |
+| Two separately cited tickets permitted for a single question worded “compared with” | Second ticket rejected by the single-ticket rule | Both verified claims retained in the regression |
+| Next admission after a successful response reporting zero remaining provider tokens and a 17-second reset | Token-reset header ignored | Admission blocked for 17 seconds, then resumed |
+| Development claim controls | 17/18 supported accepted, 18/18 unrelated rejected | Same |
+
+The ranking replay supplied the two saved native branch pools in order, without an external search or a new sparse retry. Only 13 of the 16 reference tickets existed in those pools. The ranking change retained both sides of the network comparison. The browser/Redis comparison still retained one reference ticket. An intermediate subject-weighted variant kept only 9/16 and was discarded. Full live responses can receive credit from other tickets if their subject, circumstances and cited replies support the requested information. Exact reference-ID recall measures retrieval separately.
+
+Changed components were ticket comparison ranking and outcome messages in `backend/app/agents/graph.py`, ticket ownership in `backend/app/agents/source_router.py`, citation passages in `backend/app/documents/answering.py`, requirement checks in `backend/app/generation/requirements.py`, command recovery in `backend/app/generation/grounding.py`, the generation instructions in `backend/app/generation/service.py` and provider admission in `backend/app/providers/chat.py`. The prompt now explicitly asks for cited conditions and next steps when an exact value is unavailable. The command validator can preserve several verified commands from a single citation when it drops an unsupported output claim. Regression cases were added in `backend/tests/test_semantic_repairs.py` and `backend/tests/test_generation.py`.
+
+The offline backend suite passed 426 tests with 13 integration tests deselected. The preprocessing and legacy-cleanup modules were excluded because they exercise evaluation-split files. Ruff, mypy across 88 application modules and the diff whitespace check passed. Pytest reported one existing asyncio deprecation warning.
+
+**Release remains on hold.** The offline results establish the specific fixes above. They do not establish a new end-to-end success rate. One reference-supported claim in the indexed-versus-queued comparison still fails the isolated applicability check. Distinguishing near-identical login tickets and preserving conditional guidance on a model abstention remain open. The next useful live retest is the same ten questions, especially 4 and 6–10, using the updated backend.

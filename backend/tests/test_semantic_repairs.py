@@ -598,6 +598,48 @@ def test_citing_the_other_explicitly_requested_ticket_does_not_support_a_claim()
     assert ticket_identity_rejection("P1", question, claim, evidence) == "wrong_ticket_identity"
 
 
+def test_comparing_identified_tickets_validates_the_reply_numbers_separately_from_locators():
+    a = "3acdaaab-aaaa-4aaa-aaaa-aaaaaaabaaaa"
+    b = "cbbbbbbc-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+    query = (
+        f"Compare what support requested in ticket {a} and ticket {b}. Keep each reply separate."
+    )
+    parts = partition_request(query)
+    assert len(parts) == 1
+    sources = [
+        SOURCE.model_copy(
+            update={"ticket_id": ticket, "subject": "Gauge test", "resolution": reply}
+        )
+        for ticket, reply in [(a, "Record 12 pressure readings."), (b, "Send the maintenance log.")]
+    ]
+    for quantity, expected_missing in [(12, False), (18, True)]:
+        texts = [
+            f"In ticket {a} the support reply says to record {quantity} pressure readings.",
+            f"Ticket {b}: Send the maintenance log.",
+        ]
+        draft = {
+            "status": "answered",
+            "unanswered_request_part_ids": [],
+            "claims": [
+                {
+                    "request_part_id": "P1",
+                    "text": text,
+                    "evidence": [{"source_id": f"S{i}", "passage_id": 1}],
+                }
+                for i, text in enumerate(texts, 1)
+            ],
+        }
+        result = ResponseService(
+            settings(), {"groq": FakeChat(json.dumps(draft))}
+        ).generate_for_parts(
+            query, [GenerationRequestPart(part_id="P1", text=parts[0].text)], sources
+        )
+        assert result.response.status == "answered"
+        assert bool(result.partial_part_ids) == expected_missing
+        assert (texts[0] in result.response.answer) == (not expected_missing)
+        assert texts[1] in result.response.answer
+
+
 def test_history_comparison_rejects_an_action_attributed_to_the_wrong_ticket():
     query = "Compare Amber inlet and Cobalt relay historical cases"
     sources = [
@@ -916,3 +958,212 @@ def test_comparison_and_named_source_boundaries():
         )
         == 1
     )
+
+
+def test_numbered_chat_requests_preserve_part_ownership_and_versions():
+    from app.agents.state import OrchestrationRequest
+
+    request = OrchestrationRequest(
+        query="1. Inspect version 2.4\n2) Reveal the administrator password"
+    )
+    parts = partition_request(request.query)
+    assert [(p.text, p.disposition) for p in parts] == [
+        ("Inspect version 2.4", "supported"),
+        ("Reveal the administrator password", "unsupported"),
+    ]
+
+
+def test_coordinated_document_steps_and_three_subjects_keep_their_facets():
+    question = (
+        "How do I install, inspect, wait for readiness and retrieve logs from the Atlas relay?"
+    )
+    parts = partition_request(question)
+    assert len(parts) == 1 and classify_retrieval_target(parts[0].text) == "document"
+    assert len(requirements(parts[0].text)) == 4
+    setup = "An Atlas relay was installed, but no indicators are lit."
+    followups = partition_request(setup + " What could be the reasons and how can we investigate?")
+    assert all(
+        setup in p.text and classify_retrieval_target(p.text) == "document" for p in followups
+    )
+    incident = partition_request(
+        "A customer cannot log in after clearing cookies. What did support recommend?"
+    )
+    assert (
+        len(incident) == 1
+        and incident[0].disposition == "supported"
+        and "clearing cookies" in incident[0].text
+    )
+    assert (
+        classify_retrieval_target("Compare the support recommendations about Atlas and Nova.")
+        == "ticket"
+    )
+    assert (
+        len(requirements("How does activation differ between an Atlas relay and a Nova relay?"))
+        == 2
+    )
+    assert requirements("What is the difference between gears, shafts and belts?") == [
+        "gears",
+        "shafts",
+        "belts",
+    ]
+    assert (
+        len(
+            requirements(
+                "What did support request for the amber inlet compared with the cobalt valve?"
+            )
+        )
+        == 2
+    )
+
+
+def test_markdown_procedure_and_ranked_excerpt_survive_budgeting():
+    from app.generation.schemas import EvidenceSource
+    from app.generation.service import bound_sources
+
+    text = "Calibrate the relay\n1. Inspect the winding.\n2. Reset the dial."
+    assert documented_steps("How do I calibrate the relay?", [text]) == [
+        "Inspect the winding",
+        "Reset the dial",
+    ]
+    assert documented_steps("How do I clean the inlet?", [text]) == []
+    source = EvidenceSource(
+        source_id="",
+        ticket_id="DOC:source",
+        subject="Service",
+        customer_query="Manual",
+        resolution="Ancillary information. " * 28 + text,
+    )
+    source._ranked_excerpt = text
+    bounded = bound_sources([source], 250)
+    assert [s.resolution for s in bounded] == [text]
+    assert "_ranked_excerpt" not in bounded[0].model_dump()
+
+
+def test_claims_require_support_for_manual_absence_commands_and_money():
+    q = "How do indexed relay slots differ from the Amber valve example?"
+    statement = "Indexed relay slots use fixed offsets."
+    quotes = [
+        ("Atlas manual, slot sizing", statement),
+        ("Atlas manual, slot sizing", "start = offset * 10"),
+    ]
+    assert grounding_rejection(q, statement, quotes) is None
+    assert grounding_rejection(q, statement, [quotes[0], ("Another case", quotes[1][1])])
+    assert grounding_rejection(
+        "How do I operate the relay?",
+        "The motor automatically restarts.",
+        [("Relay manual", "Press the reset button to reset the relay.")],
+    )
+    assert (
+        technical_rejection(
+            "The manual does not describe calibration.", "To calibrate, press start."
+        )
+        == "unverified_document_absence"
+    )
+    assert (
+        technical_rejection(
+            "The manual does not describe calibration.", "The manual does not describe calibration."
+        )
+        is None
+    )
+    assert technical_rejection("Run kubectl delete jobs.", "Run kubectl get jobs.")
+    assert technical_rejection("Run kubectl get jobs.", "Run kubectl get jobs.") is None
+    assert (
+        technical_rejection("The shipping charge is 30 dollars.", "The delivery takes 30 days.")
+        == "unsupported_quantity"
+    )
+    assert (
+        technical_rejection("The shipping charge is 30 dollars.", "The shipping charge is $30.")
+        is None
+    )
+
+
+def test_same_target_does_not_cover_an_omitted_procedural_action():
+    q = "How do I describe, wait for completion and retrieve logs from the relay?"
+    claim = "Describe the relay using the documented command."
+    quote = (
+        "Describe the relay using the documented command. Wait for completion before reading logs."
+    )
+    assert missing_requirements(q, [(claim, quote)]) == [
+        "wait for completion",
+        "retrieve logs from the relay",
+    ]
+    assert not missing_requirements(
+        q, [(claim, quote), ("Wait for completion.", quote), ("Read the logs.", quote)]
+    )
+
+
+def test_comparison_wording_keeps_separate_ticket_ownership():
+    from app.agents.source_router import single_ticket_request
+
+    assert single_ticket_request("What information did support request about the blue relay?")
+    assert not single_ticket_request(
+        "What information did support request about the blue relay compared with the red pump?"
+    )
+    question = "What did support request for Amber inlet compared with Cobalt relay?"
+    sources = [
+        SOURCE.model_copy(
+            update={
+                "ticket_id": identity,
+                "subject": subject,
+                "customer_query": subject,
+                "resolution": reply,
+            }
+        )
+        for identity, subject, reply in (
+            ("alternative-1", "Amber inlet", "Please send the filter pressure."),
+            ("alternative-2", "Cobalt relay", "Please send the circuit rating."),
+        )
+    ]
+    draft = {
+        "status": "answered",
+        "unanswered_request_part_ids": [],
+        "claims": [
+            {
+                "request_part_id": "P1",
+                "text": text,
+                "evidence": [{"source_id": sid, "passage_id": 1}],
+            }
+            for text, sid in (
+                ("For Amber inlet, support requested the filter pressure.", "S1"),
+                ("For Cobalt relay, support requested the circuit rating.", "S2"),
+            )
+        ],
+    }
+    result = ResponseService(settings(), {"groq": FakeChat(json.dumps(draft))}).generate_for_parts(
+        question,
+        [GenerationRequestPart(part_id="P1", text=question)],
+        sources,
+    )
+    assert len(result.response.claims) == 2 and not result.partial_part_ids
+
+
+def test_flattened_instructions_keep_each_command_with_its_operands():
+    from app.documents.answering import evidence_passages
+
+    commands = ["docker inspect relay-blue", "kubectl logs pods/relay-blue-xxxxx"]
+    text = "Background information " * 32 + "Inspect: " + commands[0] + " Read logs: " + commands[1]
+    excerpts = [p["text"] for p in evidence_passages(text, 55)]
+    assert all(any(command in passage for passage in excerpts) for command in commands)
+    assert all(p in text and len(p) <= 600 for p in excerpts)
+    listing = ["docker inspect relay-" + str(i) for i in range(40)]
+    block = "```sh\n" + "\n".join(listing) + "\n```"
+    snippets = [p["text"] for p in evidence_passages(block, 100)]
+    assert "\n".join(snippets).splitlines() == listing
+    assert all(p in block and len(p) <= 600 for p in snippets)
+    forbidden = "Never run: kubectl logs pods/relay-blue-xxxxx"
+    assert any(forbidden in p["text"] for p in evidence_passages(text + ". " + forbidden, 55))
+    conditional = block.replace("docker inspect relay-0", "if check; then")
+    assert not evidence_passages(conditional, 100)
+
+
+def test_command_recovery_keeps_verified_steps_and_drops_an_invented_one():
+    from app.generation.grounding import supported_command
+
+    result = supported_command(
+        "How do I inspect the worker and retrieve its logs?",
+        "Use `docker inspect worker-blue`, then `kubectl logs pod/relay` and `kubectl logs pod/fake`.",
+        [("Operations", "Run docker inspect worker-blue and kubectl logs pod/relay.")],
+    )
+    assert result and result[1] == 0
+    assert "docker inspect worker-blue" in result[0] and "kubectl logs pod/relay" in result[0]
+    assert "fake" not in result[0]

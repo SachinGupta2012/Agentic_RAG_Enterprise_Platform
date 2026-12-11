@@ -1,5 +1,136 @@
 import { test, expect } from "@playwright/test";
 
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/v1/*/health", (route) =>
+    route.fulfill({
+      json: { status: "ok", chunk_count: 47, document_count: 32 },
+    }),
+  );
+});
+
+test("open chat shows loading controls, then editable suggestions and a collapsible sidebar", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/conversations?**", (r) =>
+    r.fulfill({ json: [] }),
+  );
+  let finish!: () => void;
+  const waiting = new Promise<void>((r) => {
+    finish = r;
+  });
+  await page.route("**/history?**", async (r) => {
+    await waiting;
+    await r.fulfill({
+      json: {
+        id: "a",
+        messages: [],
+        expires_at: new Date(Date.now() + 86400000).toISOString(),
+      },
+    });
+  });
+  await page.goto("/chat/a");
+  await expect(
+    page.getByRole("status").filter({ hasText: "Loading conversation" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Search documents", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss loading tip" }).click();
+  await expect(page.getByText("While your conversation loads")).toHaveCount(0);
+  finish();
+  await page.getByRole("button", { name: /How do I check a Job/ }).click();
+  await expect(page.getByLabel("Message", { exact: true })).toHaveValue(
+    /read its logs/,
+  );
+  await expect(page.getByLabel("Message", { exact: true })).toBeFocused();
+  await page
+    .getByRole("button", { name: "Close sidebar", exact: true })
+    .click();
+  await expect(page.locator("aside")).toBeHidden();
+  await page.getByRole("button", { name: "Open sidebar", exact: true }).click();
+  await expect(page.locator("aside")).toBeVisible();
+});
+
+test("search applies supported ticket filters, sorts real results and opens the historical reply", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/conversations?**", (r) =>
+    r.fulfill({ json: [] }),
+  );
+  await page.route("**/retrieval/search", (r) => {
+    expect(r.request().postDataJSON().filters).toEqual({
+      priority: "high",
+      department: "Support",
+    });
+    return r.fulfill({
+      json: {
+        latency_ms: 24,
+        hits: [
+          {
+            ticket_id: "t2",
+            subject: "Zebra",
+            department: "Support",
+            priority: "high",
+            resolution_snippet: "A verified reply",
+          },
+          {
+            ticket_id: "t1",
+            subject: "Amber",
+            department: "Support",
+            priority: "high",
+          },
+        ],
+      },
+    });
+  });
+  await page.goto("/search/tickets");
+  await expect(page.getByRole("heading", { name: "Ticket search" })).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await expect(page.getByLabel("Search query")).toBeFocused();
+  await page.getByRole("button", { name: "High", exact: true }).click();
+  await page.getByRole("button", { name: "Search filters" }).click();
+  await page.getByLabel("Department", { exact: true }).fill("Support");
+  await page.getByLabel("Search query").fill("hardware");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await expect(page.getByRole("status")).toContainText("2 results");
+  await page
+    .getByRole("columnheader", { name: "Ticket", exact: true })
+    .getByRole("button")
+    .click();
+  await expect(page.locator("tbody tr").first()).toContainText("Amber");
+  await page.getByRole("button", { name: /Zebra/ }).click();
+  await expect(page.getByRole("dialog")).toContainText("A verified reply");
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("heading", { name: "Recently viewed" }),
+  ).toBeVisible();
+});
+
+test("indexed file lookup sends only a filename scoped to the selected dataset", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/conversations?**", (r) =>
+    r.fulfill({ json: [] }),
+  );
+  await page.route("**/documents/search", (r) => {
+    expect(r.request().postDataJSON()).toEqual({
+      query: "guide.pdf",
+      filters: { dataset_type: "true_data", source: "true_data/guide.pdf" },
+    });
+    return r.fulfill({ json: { hits: [] } });
+  });
+  await page.goto("/search/documents");
+  await page.getByRole("button", { name: "Reference documents" }).click();
+  await page
+    .getByLabel("Choose indexed file")
+    .setInputFiles({
+      name: "guide.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from("private file contents"),
+    });
+  await expect(page.getByText("No matching documents")).toBeVisible();
+});
+
 test("sidebar actions target the selected row without switching the open chat", async ({
   page,
 }) => {

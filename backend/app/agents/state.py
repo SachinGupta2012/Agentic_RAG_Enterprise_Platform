@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.generation.config import Provider
 from app.generation.schemas import EvidenceSource, ResponseRequest, ResponseResult
@@ -16,6 +16,16 @@ RetrievalTarget = Literal["ticket", "document", "both"]
 
 class OrchestrationRequest(ResponseRequest):
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("query")
+    @classmethod
+    def normalize_query(cls, value: str) -> str:
+        # Classification needs list boundaries. Vector search normalizes whitespace
+        # separately once it receives each supported question.
+        value = "\n".join(" ".join(line.split()) for line in value.splitlines() if line.strip())
+        if len(value) < 3:
+            raise ValueError("query must contain at least 3 characters")
+        return value
 
 
 class Event(BaseModel):

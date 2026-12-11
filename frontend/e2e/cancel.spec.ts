@@ -115,7 +115,14 @@ test("cancel affects the backend run only after acknowledgement", async ({
   await expect(page.locator("article.user")).toHaveCount(1);
   await page.evaluate(() => window.dispatchEvent(new Event("fixture-connect")));
   await expect(assistant.getByRole("status")).toContainText("retrieval");
-  await assistant.getByRole("button", { name: "Stop generating" }).click();
+  await expect(assistant.getByText("Workflow stages")).toBeVisible();
+  await expect(
+    assistant.getByRole("button", { name: "Stop generating" }),
+  ).toHaveCount(0);
+  await page
+    .locator(".compose")
+    .getByRole("button", { name: "Stop generating" })
+    .click();
   await expect(page.locator("article.user")).toContainText("cancelled");
   await expect(page.getByRole("button", { name: "Regenerate" })).toBeVisible();
   await expect(input).toHaveValue("A follow-up draft");

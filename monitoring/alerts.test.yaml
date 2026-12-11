@@ -1,0 +1,36 @@
+rule_files: [alerts.yaml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'support_runs_total{reason="provider_quota"}'
+        values: '0+1x20'
+      - series: 'support_operations_total{operation="storage_error",stage="persistence.finish"}'
+        values: '0 0 0 0 0 1 1 1'
+      - series: 'support_duration_seconds_bucket{stage="workflow",le="25"}'
+        values: '0+0x20'
+      - series: 'support_duration_seconds_bucket{stage="workflow",le="60"}'
+        values: '0+2x20'
+      - series: 'support_duration_seconds_bucket{stage="workflow",le="+Inf"}'
+        values: '0+2x20'
+      - series: 'support_duration_seconds_count{stage="workflow"}'
+        values: '0+2x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SupportProviderFailures
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: SupportProviderFailures
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Repeated generation provider failures"}
+      - eval_time: 5m
+        alertname: SupportDurableWriteFailure
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "A conversation write failed"}
+      - eval_time: 20m
+        alertname: SupportWorkflowLatency
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Workflow P95 exceeds 25 seconds under sustained traffic"}

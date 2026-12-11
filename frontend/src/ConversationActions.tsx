@@ -64,6 +64,8 @@ export function ConversationActions({
       ref={root}
       onKeyDown={(e) => {
         if (open && e.key === "Escape") {
+          e.stopPropagation();
+          e.preventDefault();
           setOpen(false);
           trigger.current?.focus();
         }

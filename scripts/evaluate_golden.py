@@ -394,6 +394,63 @@ def summarize_pipeline(archive, results, split, kind):
         previous = pairs
 
 
+def offline_claim_controls(args):
+    """Score the production claim guards with reference evidence and an unrelated passage."""
+    from app.generation.grounding import grounding_rejection, technical_rejection
+
+    selected = set(args.case_id)
+    found = set()
+    results = []
+    with ZipFile(args.archive) as archive:
+        for kind in ("documents", "tickets"):
+            prefix = f"development_validation/{kind}/development"
+            cases = [c for c in rows(archive, prefix + ".jsonl") if c["question_id"] in selected]
+            found.update(c["question_id"] for c in cases)
+            needed = {e for c in cases for e in c["supporting_evidence_ids"]}
+            evidence = {
+                e["evidence_id"]: e
+                for e in rows(archive, prefix + "_evidence.jsonl")
+                if e["evidence_id"] in needed
+            }
+            for case in cases:
+                for claim in case["required_claims"]:
+                    if (
+                        claim["kind"] != "supported"
+                        or not claim["required"]
+                        or not claim["evidence_ids"]
+                    ):
+                        continue
+                    for label in ("supported", "unrelated"):
+                        citations = [
+                            (
+                                evidence[i]["source_id"],
+                                evidence[i]["quote"]
+                                if label == "supported"
+                                else "Blue envelopes are available from reception.",
+                            )
+                            for i in claim["evidence_ids"]
+                        ]
+                        reason = grounding_rejection(
+                            case["question"], claim["claim"], citations
+                        ) or technical_rejection(
+                            claim["claim"], " ".join(quote for _, quote in citations)
+                        )
+                        results.append(
+                            {
+                                "id": case["question_id"],
+                                "claim_id": claim["claim_id"],
+                                "control": label,
+                                "result": reason or "accepted",
+                            }
+                        )
+    if selected != found:
+        raise ValueError(f"Unknown development IDs: {sorted(selected - found)}")
+    with args.output.open("x", encoding="utf8") as out:
+        for row in results:
+            out.write(json.dumps(row) + "\n")
+    print("Claim controls", dict(Counter((r["control"], r["result"]) for r in results)))
+
+
 def summarize_chat(path):
     """Summarize durable primary outcomes independently of semantic grading."""
     from summarize_live_chat import series
@@ -561,8 +618,14 @@ def summarize_grades(args):
         )
 
 
-def summarize(path, archive_path, split):
+def summarize(path, archive_path, split, case_ids=()):
     results = [json.loads(line) for line in path.read_text(encoding="utf8").splitlines()]
+    if case_ids:
+        selected = set(case_ids)
+        results = [r for r in results if r["id"] in selected]
+        missing = selected - {r["id"] for r in results}
+        if missing:
+            raise ValueError(f"Saved trace has no results for {sorted(missing)}")
     with ZipFile(archive_path) as archive:
         for kind in ("documents", "tickets"):
             if results and "hybrid" not in results[0]:
@@ -604,7 +667,14 @@ if __name__ == "__main__":
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--pipeline", action="store_true")
     parser.add_argument(
-        "--case-id", action="append", help="Limit a context-only run to these IDs (repeatable)"
+        "--claim-controls",
+        action="store_true",
+        help="Offline isolated claim guards on selected development references",
+    )
+    parser.add_argument(
+        "--case-id",
+        action="append",
+        help="Select cases for saved retrieval summaries or live context-only runs",
     )
     parser.add_argument("--chat", action="store_true")
     parser.add_argument(
@@ -621,8 +691,32 @@ if __name__ == "__main__":
         "--per-source", type=int, help="Size of a fixed development chat sample per corpus"
     )
     args = parser.parse_args()
-    if args.case_id and not (args.pipeline and args.live):
-        parser.error("--case-id requires --pipeline --live")
+    if args.claim_controls:
+        if (
+            args.split != "development"
+            or not args.case_id
+            or any(
+                (
+                    args.live,
+                    args.chat,
+                    args.review,
+                    args.grades,
+                    args.pipeline,
+                    args.resume,
+                    args.stage_results,
+                    args.per_source,
+                )
+            )
+        ):
+            parser.error(
+                "--claim-controls requires development case IDs and a new local output file"
+            )
+        offline_claim_controls(args)
+        sys.exit(0)
+    if args.case_id and (
+        args.chat or args.review or args.grades or (args.live and not args.pipeline)
+    ):
+        parser.error("--case-id requires a saved retrieval summary or a live context-only run")
     if args.stage_results and not args.grades:
         parser.error("--stage-results requires --grades")
     if args.resume and not (args.chat and args.live):
@@ -656,4 +750,4 @@ if __name__ == "__main__":
     else:
         if args.live:
             run(args)
-        summarize(args.output, args.archive, args.split)
+        summarize(args.output, args.archive, args.split, args.case_id)

@@ -12,6 +12,7 @@ from app.retrieval.schemas import requested_ticket_ids
 RetrievalTarget = Literal["ticket", "document", "both"]
 
 TICKET_SIGNALS = (
+    r"\b(?:support|agent)(?:['\u2019]s)?\s+(?:recommendations?|suggestions?|repl(?:y|ies)|responses?)\b",
     r"\b(?:support\s+)?tickets?(?:\s*(?:id|number|#))?\b",
     r"\bcase(?:\s*(?:id|number|#))?\b",
     r"\bcustomer (?:said|reported|asked|complained)\b",
@@ -44,7 +45,9 @@ def single_ticket_request(text: str) -> bool:
             r"\b(?:reply|did support|historical\b.{0,65}\b(?:case|incident|ticket))\b", text, re.I
         )
         and not re.search(
-            r"\b(?:compare|contrast|across (?:tickets|cases)|replies|both cases)\b", text, re.I
+            r"\b(?:compare|compared (?:with|to)|contrast|versus|vs|differs? from|difference between|across (?:tickets|cases)|replies|both cases)\b",
+            text,
+            re.I,
         )
     )
 

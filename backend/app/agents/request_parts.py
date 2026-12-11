@@ -6,6 +6,7 @@ import re
 
 from app.agents.state import RequestPart
 from app.generation.requirements import comparison_modifier
+from app.retrieval.schemas import requested_ticket_ids
 
 PRIVATE_SECRET_NOTICE = (
     "I cannot provide or retrieve passwords, credentials, or other private secrets."
@@ -179,6 +180,29 @@ def _classification(text: str) -> tuple[str, str | None]:
 
 def partition_request(query: str) -> list[RequestPart]:
     """Split only explicit clause boundaries; unknown clauses remain support requests."""
+    query = re.sub(r"(?m)(?:^[ \t]*|(?<=[?!;])[ \t]+)\d{1,3}[.)][ \t]+(?=\S)", "; ", query).lstrip(
+        " ;"
+    )
+    # A declarative setup supplies the subject for the questions that follow.
+    # Partition the requests first so background cannot override a policy decision.
+    setup = re.match(
+        r"^((?:A|An|The)\s+[^;?!]+?[.!])\s+((?:what|which|why|how)\b.+)$",
+        query.strip(),
+        re.I | re.S,
+    )
+    if setup and not _SECRET.search(setup[1]):
+        background = setup[1].strip()
+        if all(
+            p.disposition == "supported" or p.reason == "more_details_needed"
+            for p in partition_request(background)
+        ):
+            requests = partition_request(setup[2])
+            return [
+                p.model_copy(update={"text": f"{p.text}. {background}"})
+                if p.disposition == "supported"
+                else p
+                for p in requests
+            ]
     segments = _PART_BOUNDARY.split(query)
     clauses = [segments[0].strip(" ,")] if segments[0].strip(" ,") else []
     for separator, fragment in zip(segments[1::2], segments[2::2], strict=True):
@@ -210,7 +234,17 @@ def partition_request(query: str) -> list[RequestPart]:
                 )
                 or (separator == "Plus" and re.search(r"\b[A-Z][\w-]*$", clauses[-1]))
             )
-            and not _INDEPENDENT_CLAUSE.match(fragment)
+            and (
+                not _INDEPENDENT_CLAUSE.match(fragment)
+                or (
+                    separator.casefold() == "and"
+                    and re.match(
+                        r"^how (?:to|(?:do|can|should) (?:i|we))\b[^;?!]*,", clauses[-1], re.I
+                    )
+                    and re.match(r"^[a-z]+\b.+\b(?:from|of|on|for|in) the\b", fragment)
+                    and not re.search(r"\b(?:ticket|case|my|our)\b", fragment, re.I)
+                )
+            )
             and not _SECRET.search(fragment)
             and not _private_value_reference(clauses[-1], fragment)
             and _classification(fragment)[1] is None
@@ -279,8 +313,12 @@ def evidence_clarification(
         notice = (
             "I could not verify the following requested information: " + "; ".join(missing) + "."
         )
-        if corpus == "ticket" and re.search(
-            r"\b(?:tickets?|cases?|support|historical|repl(?:y|ies))\b", part.text, re.I
+        if (
+            corpus == "ticket"
+            and not requested_ticket_ids(part.text)
+            and re.search(
+                r"\b(?:tickets?|cases?|support|historical|repl(?:y|ies))\b", part.text, re.I
+            )
         ):
             notice += (
                 " A ticket ID or a detail unique to the case would help identify the right reply."

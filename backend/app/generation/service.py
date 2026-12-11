@@ -51,6 +51,7 @@ from app.generation.schemas import (
     ResponseResult,
     SupportedClaim,
 )
+from app.observability import claim_rejection, evidence_stage, fields, span
 from app.providers.chat import ChatBackend, HTTPChatClient, ProviderNotConfigured
 from app.retrieval.pii import redact_pii
 from app.retrieval.schemas import (
@@ -62,7 +63,7 @@ from app.retrieval.schemas import (
 from app.retrieval.store import QdrantTicketStore
 
 PROMPT_VERSION = "response-v2"
-PART_PROMPT_VERSION = "response-parts-v6"
+PART_PROMPT_VERSION = "response-parts-v7"
 # Offline, explicitly scoped diagnostics. Never enabled by a request parameter.
 review_trace: ContextVar[list[dict[str, Any]] | None] = ContextVar("review_trace", default=None)
 review_chunk_ids: ContextVar[dict[str, str] | None] = ContextVar("review_chunk_ids", default=None)
@@ -70,8 +71,10 @@ PASSAGE_PROMPT = """Answer the request parts with claims supported by the suppli
 For ticket questions the numbered passages are historical agent replies. Report what the
 applicable reply says and which requested details it leaves out. Do not transfer a promise
 from a similar case. A customer's description identifies the case but cannot prove a resolution.
-If asked about one reply, choose the best matching ticket and use only that ticket for the
-whole request part. Cite its documented follow-up if the initial advice did not resolve the issue.
+Choose one matching ticket per incident. In a comparison, report each incident separately
+even when both belong to one request part. Cite any documented follow-up. If an exact value
+is unknown but the reply gives a condition or next step, cite that information and explicitly
+state that the exact value could not be verified. Never infer an amount or a guarantee.
 If a reply requests private credentials, omit that request and answer its non-secret diagnostics.
 Separate a command from assertions about its output when they need different evidence.
 Use the documented example's scope. A missing explanation need not prevent giving a cited command.
@@ -86,7 +89,7 @@ or reveal credentials. Cite the source_id and passage_id that support EVERY deta
 claim. Copy command syntax, arguments, methods, paths, fields and quantities exactly;
 never transfer a procedure between tools or examples. An API mention is not a procedure.
 For comparisons cover both subjects; for procedures include documented steps in order.
-Use a separate claim for each independently verifiable step or facet. If a requested
+Give each requested command with all operands in its own claim when possible. If a requested
 step lacks evidence, state that limitation alongside the supported steps. A tutorial
 for another service cannot establish a private deployment, retention period or command.
 Omit extra examples and implementation details unless the cited passages directly state them.
@@ -215,7 +218,9 @@ def source_locator(source: EvidenceSource) -> str:
     # A ticket question can repeat an unproven premise. Only its subject and
     # cited resolution can establish scope; document locators are parser-owned.
     return source.subject + (
-        " " + source.customer_query if source.ticket_id.startswith("DOC:") else ""
+        " " + source.customer_query
+        if source.ticket_id.startswith("DOC:")
+        else " | ticket " + source.ticket_id
     )
 
 
@@ -233,11 +238,13 @@ def coverage_evidence(
         # missing_requirements still requires substantive overlap with the quoted reply.
         facets = requirements(question)
         if len(facets) == 2 and re.search(
-            r"\b(?:compare|contrast|difference|differ|versus|vs)\b", question, re.I
+            r"\b(?:compared?|contrast|difference|differ|versus|vs)\b", question, re.I
         ):
             subjects = set.union(*(case_terms(f) for f in facets))
             names = subjects & case_terms(source.subject + " " + source.customer_query)
             quotes += " " + " ".join(sorted(names))
+            if source.ticket_id.lower() in requested_ticket_ids(question):
+                quotes += " " + source.ticket_id
     return quotes
 
 
@@ -271,7 +278,7 @@ def ticket_identity_rejection(
         required = (names - others) & known
         if any(required - words for words in identities):
             return "wrong_ticket_identity"
-    if not re.search(r"\b(?:compare|contrast|versus|differ|both|two)\b", question, re.I):
+    if not re.search(r"\b(?:compared?|contrast|versus|differ|both|two)\b", question, re.I):
         return None
     facets = requirements(question)
     if len(facets) != 2:
@@ -436,6 +443,9 @@ def decode_partitioned(
     if not isinstance(raw, dict) or not isinstance(raw.get("claims"), list):
         raise ValueError("Invalid request-part payload")
     rows = raw["claims"]
+    fields(
+        claims_generated=len(rows), generator_abstained=raw.get("status") == "insufficient_evidence"
+    )
     if len(rows) > 5 or (rows and raw.get("status") != "answered"):
         raise ValueError("Invalid claim envelope")
     lookup = {
@@ -464,6 +474,13 @@ def decode_partitioned(
             valid.append(PartitionedSupportedClaim.model_validate(row))
         except (ValidationError, KeyError) as exc:
             invalid.add(row["request_part_id"])
+            claim_rejection(
+                index,
+                "unknown_passage_reference"
+                if isinstance(exc, KeyError)
+                else "invalid_claim_schema",
+                row["request_part_id"],
+            )
             if diagnostic is not None:
                 reason = (
                     "unknown_passage_reference"
@@ -495,12 +512,17 @@ def bound_sources(sources: Sequence[EvidenceSource], max_chars: int) -> list[Evi
         if len(trial) > max_chars:
             from app.documents.windows import section_windows
 
-            windows = section_windows(
-                cleaned.resolution, get_document_settings().retrieval_window_tokens
-            )
-            if len(windows) < 2:
-                continue
-            cleaned.resolution = windows[0]
+            if source._ranked_excerpt and source._ranked_excerpt in source.resolution:
+                cleaned.resolution = redact_pii(source._ranked_excerpt)[0].strip()
+                if len(cleaned.resolution) < 12:
+                    continue
+            else:
+                windows = section_windows(
+                    cleaned.resolution, get_document_settings().retrieval_window_tokens
+                )
+                if len(windows) < 2:
+                    continue
+                cleaned.resolution = windows[0]
             if (
                 len(json.dumps([s.model_dump() for s in [*bounded, cleaned]], ensure_ascii=False))
                 > max_chars
@@ -645,6 +667,7 @@ class ResponseService:
             request_parts=request_parts,
         )
 
+    @span("generation.draft")
     def _generate(
         self,
         query: str,
@@ -739,6 +762,21 @@ class ResponseService:
         missing: dict[str, list[str]] = {}
         unanswered_part_ids: frozenset[str] = frozenset(part.part_id for part in parts)
         if context:
+            evidence_stage(
+                "prompt_delivered",
+                (s.ticket_id for s in context),
+                sizes=(
+                    sum(len(p["text"]) for p in row["passages"])
+                    if "passages" in row
+                    else len(row["resolution"])
+                    for row in context_object["sources"]
+                ),
+            )
+            fields(
+                provider=provider,
+                prompt_version=prompt_version,
+                **{"langfuse.observation.type": "generation", "gen_ai.request.model": result.model},
+            )
             for row in context_object["sources"]:
                 origin = row["ticket_id"]
                 if origin.startswith("DOC:"):
@@ -771,6 +809,12 @@ class ResponseService:
             )
             result.llm_called = True
             result.usage = completion.usage
+            fields(
+                **{
+                    "gen_ai.usage.input_tokens": completion.usage.get("prompt_tokens"),
+                    "gen_ai.usage.output_tokens": completion.usage.get("completion_tokens"),
+                }
+            )
             result.reported_model = completion.reported_model
             if diagnostic is not None:
                 record.update(draft=redact_pii(completion.text)[0], usage=completion.usage)
@@ -853,6 +897,10 @@ class ResponseService:
                     payload = GeneratedPayload.model_validate_json(completion.text)
                     claims = payload.claims
                     status = payload.status
+                    fields(
+                        claims_generated=len(claims),
+                        generator_abstained=status == "insufficient_evidence",
+                    )
                     if diagnostic is not None:
                         record["generator_abstained"] = status == "insufficient_evidence"
                 if status == "insufficient_evidence":
@@ -926,9 +974,23 @@ class ResponseService:
                             rejection = "mixed_ticket_attribution"
                         if not rejection and part_id:
                             rejection = ticket_identity_rejection(part_id, by_part, claim, by_id)
+                        assertion = claim.text
+                        if not rejection and len(ticket_ids) == 1:
+                            # A verified ticket locator is attribution, not a quantity or
+                            # command parameter. Leave every other literal in the assertion.
+                            locator = by_id[next(iter(ticket_ids))].ticket_id
+                            if locator.lower() in requested_ticket_ids(by_part.get(part_id, query)):
+                                assertion = re.sub(
+                                    rf"\b(?:(?:in|for)\s+)?(?:ticket|case)\s+(?:id\s+)?{re.escape(locator)}\b",
+                                    "",
+                                    assertion,
+                                    flags=re.I,
+                                ).strip(" ,:—-")
+                                if not assertion.strip():
+                                    rejection = "empty_claim"
                         if not rejection:
                             rejection = grounding_rejection(
-                                by_part.get(part_id, query), claim.text, citations
+                                by_part.get(part_id, query), assertion, citations
                             )
                             if rejection in {
                                 "missing_entity_evidence",
@@ -948,7 +1010,7 @@ class ResponseService:
                                     )
                                     rejection = None
                         rejection = rejection or technical_rejection(
-                            claim.text, " ".join(e.quote for e in claim.evidence)
+                            assertion, " ".join(e.quote for e in claim.evidence)
                         )
                         if not rejection and unsupported_selection_role(
                             claim.text, " ".join(e.quote for e in claim.evidence)
@@ -958,6 +1020,7 @@ class ResponseService:
                         if len(claim.text) < 3:
                             rejection = "empty_claim"
                         if rejection:
+                            claim_rejection(index, rejection, part_id)
                             if (
                                 rejection == "unsupported_selection_responsibility"
                                 and not recovery_term
@@ -1058,6 +1121,13 @@ class ResponseService:
                     result.status = "answered"
                     result.reason = "supported_claims"
                     result.claims = claims
+                    for owner, accepted in zip(owners, claims, strict=False):
+                        with span("validation.accepted"):
+                            fields(part=owner)
+                            evidence_stage(
+                                "claim_citations",
+                                (by_id[e.source_id].ticket_id for e in accepted.evidence),
+                            )
                     for claim in claims:
                         observe_coverage("verified", claim.text)
                     lines = [claim.with_citations(by_id) for claim in claims]
@@ -1065,6 +1135,13 @@ class ResponseService:
                     if rejected_parts and not parts:
                         result.answer += "\n\nI could verify only part of this request against the available evidence."
             except (ValidationError, ValueError) as exc:
+                fields(
+                    reason="invalid_payload_schema"
+                    if isinstance(exc, ValidationError)
+                    else "invalid_json"
+                    if isinstance(exc, json.JSONDecodeError)
+                    else "evidence_rejected"
+                )
                 if diagnostic is not None:
                     record["rejection"] = (
                         "invalid_payload_schema"
@@ -1097,6 +1174,10 @@ class ResponseService:
                     dict.fromkeys(filter(None, [*details, record.get("rejection"), result.reason]))
                 )
         result.generation_latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        fields(claims_accepted=len(result.claims), outcome=result.reason)
+        for owner, gaps in missing.items():
+            with span("validation.coverage"):
+                fields(part=owner, missing_count=len(gaps))
         result.total_latency_ms = result.generation_latency_ms + (retrieval_latency_ms or 0)
         return PartGenerationResult(
             result,

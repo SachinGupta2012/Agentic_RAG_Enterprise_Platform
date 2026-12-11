@@ -1,7 +1,19 @@
 import { Fragment, useState, useRef, useEffect, useLayoutEffect } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 import { useQueryClient, useInfiniteQuery } from "@tanstack/react-query";
-import { Activity, Layers3, ArrowUp, LoaderCircle, Square } from "lucide-react";
+import {
+  Activity,
+  Layers3,
+  ArrowUp,
+  LoaderCircle,
+  Square,
+  Check,
+  BookOpen,
+  Ticket,
+  ChevronDown,
+  X,
+  ArrowUpRight,
+} from "lucide-react";
 import { Answer, CopyButton } from "./Answer";
 import { answerText } from "./outcome";
 import {
@@ -15,6 +27,63 @@ import {
 } from "./api";
 import { Modal, date, errorText } from "./shared";
 import { Button } from "./components/ui/button";
+import { Skeleton } from "./components/ui/skeleton";
+
+function ConversationLoading() {
+  const [tip, setTip] = useState(true);
+  return (
+    <div className="loading-view">
+      <div className="load-banner" role="status">
+        <LoaderCircle className="spin" />
+        Loading conversation…
+      </div>
+      <div className="loading-messages" aria-hidden="true">
+        {[1, 2].map((n) => (
+          <div className="skeleton-message" key={n}>
+            <Skeleton className="sk-avatar" />
+            <div>
+              <Skeleton className="sk-name" />
+              <Skeleton className="sk-body" />
+            </div>
+          </div>
+        ))}
+      </div>
+      {tip && (
+        <div className="loading-tip">
+          <BookOpen />
+          <div>
+            <strong>While your conversation loads</strong>
+            <p>Find a source directly in your workspace.</p>
+            <div className="link-chips">
+              <Link to="/search/documents">Search documents</Link>
+              <Link to="/search/tickets">Search tickets</Link>
+            </div>
+          </div>
+          <button
+            aria-label="Dismiss loading tip"
+            onClick={() => setTip(false)}
+          >
+            <X />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Stage = { sequence: number; node: string; finished: boolean };
+const stageTitles: Record<string, string> = {
+  triage: "Classify the request",
+  retrieval: "Search for evidence",
+  investigation: "Check evidence gaps",
+  resolution: "Prepare the answer",
+  qa: "Verify the answer",
+};
+const suggestions = [
+  "How does a pending Kubernetes Pod get assigned to a node?",
+  "How do I check a Job’s status and read its logs?",
+  "What did support recommend for a browser login issue?",
+];
 export function ChatRoute({ open }: { open: (s: Evidence[]) => void }) {
   const { id } = useParams();
   return <Chat key={id} id={id!} open={open} />;
@@ -50,8 +119,12 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
     [progress, setProgress] = useState(""),
     [rid, setRid] = useState(""),
     [ev, setEv] = useState<Evidence[]>([]);
+  const [stages, setStages] = useState<Stage[]>([]);
+  const [trace, setTrace] = useState("");
+  const input = useRef<HTMLTextAreaElement>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [closedForCancellation, setClosedForCancellation] = useState(false);
   const timingsKey = ["history", id, "delivery-timings"];
   const timings = cache.getQueryData<Record<string, string>>(timingsKey) || {};
   const thread = useRef<HTMLDivElement>(null),
@@ -102,10 +175,13 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
     setErr("");
     setProgress("Connecting…");
     if (!resume) {
+      setClosedForCancellation(false);
       cursor.current = 0;
       setLive("");
       setEv([]);
       setRid(known);
+      setStages([]);
+      setTrace("");
       setPending(p);
     }
     const start = performance.now();
@@ -147,6 +223,31 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
         if (f.conversation_id !== id || f.run_id !== run)
           throw Error("Invalid stream correlation.");
         cursor.current = f.sequence;
+        setTrace(f.trace_id);
+        const node = f.data.node;
+        if (
+          node &&
+          (f.type === "workflow.started" || f.type === "workflow.completed")
+        ) {
+          setStages((list) => {
+            const last = list.at(-1);
+            if (
+              f.type === "workflow.completed" &&
+              last &&
+              !last.finished &&
+              last.node === node
+            )
+              return [...list.slice(0, -1), { ...last, finished: true }];
+            return [
+              ...list,
+              {
+                node,
+                sequence: f.sequence,
+                finished: f.type === "workflow.completed",
+              },
+            ];
+          });
+        }
         if (first === undefined) {
           first = performance.now() - start;
           performance.mark("support.stream.first-event", {
@@ -157,16 +258,28 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
           performance.mark("support.stream.cancelled", {
             detail: { run_id: run, trace_id: f.trace_id },
           });
-        if (f.type === "answer.ready") setEv(f.data.sources || []);
+        if (f.type === "answer.ready") {
+          setClosedForCancellation(true);
+          setEv(f.data.sources || []);
+        }
+        if (f.type === "cancellation.requested") setStopping(true);
         if (f.type === "answer.delta") {
           if (firstText === undefined) {
             firstText = performance.now() - start;
-            requestAnimationFrame(() => requestAnimationFrame(() => {
-              if (generation.current === attempt)
-                performance.mark("support.stream.first-answer-paint-opportunity", {
-                  detail: { run_id: run, elapsed_ms: performance.now() - start },
-                });
-            }));
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => {
+                if (generation.current === attempt)
+                  performance.mark(
+                    "support.stream.first-answer-paint-opportunity",
+                    {
+                      detail: {
+                        run_id: run,
+                        elapsed_ms: performance.now() - start,
+                      },
+                    },
+                  );
+              }),
+            );
             performance.mark("support.stream.first-answer", {
               detail: {
                 run_id: run,
@@ -177,13 +290,24 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
           }
           setLive((t) => t + (f.data.text || ""));
         }
-        setProgress(
-          f.data.node
-            ? f.data.node +
-                " · " +
-                (f.type.endsWith("started") ? "running" : "finished")
-            : f.type.replaceAll(".", " "),
-        );
+        if (f.type !== "answer.delta")
+          setProgress(
+            f.data.node
+              ? f.data.node +
+                  " · " +
+                  (f.type.endsWith("started") ? "running" : "finished")
+              : (
+                  {
+                    "run.accepted": "Workflow triggered",
+                    "answer.ready": "Delivering verified answer",
+                    "cancellation.requested": "Cancellation requested",
+                    "run.completed": "Workflow completed",
+                    "run.cancelled": "Request cancelled",
+                    "run.failed": "Workflow failed",
+                    "run.interrupted": "Workflow interrupted",
+                  } as Record<string, string>
+                )[f.type] || f.type.replaceAll(".", " "),
+          );
         if (
           [
             "run.failed",
@@ -193,6 +317,7 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
           ].includes(f.type)
         ) {
           completed = true;
+          setClosedForCancellation(true);
           break;
         }
       }
@@ -252,7 +377,7 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
     }
   }
   function send(query: string, regenerate?: string) {
-    if (controller.current || query.trim().length < 3) return;
+    if (!metadata || controller.current || query.trim().length < 3) return;
     if (!regenerate) setQ("");
     if (!regenerate && pending?.query === query && !pending.regenerate) {
       void deliver(pending, rid, true);
@@ -280,21 +405,50 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
       aria-label="Assistant response"
     >
       <div className="kicker">Support Desk</div>
-      {live && <Answer text={live} sources={ev} open={open} />}
       {busy && (
-        <div className="run-status">
-          <span role="status">
-            <LoaderCircle aria-hidden="true" />
+        <div className="workflow-card">
+          <div className="workflow-title">
+            <Activity /> Support Desk workflow
+          </div>
+          <span role="status" className="stream-status">
+            <LoaderCircle className="spin" />
             {progress}
           </span>
-          {rid && (
-            <button className="stop-run" disabled={stopping} onClick={cancel}>
-              <Square aria-hidden="true" />
-              {stopping ? "Stopping…" : "Stop generating"}
-            </button>
+          {!!stages.length && (
+            <details open>
+              <summary>
+                Workflow stages <ChevronDown />
+              </summary>
+              <ol>
+                {stages.map((s) => (
+                  <li key={s.sequence}>
+                    {s.finished ? (
+                      <Check className="step-done" />
+                    ) : (
+                      <LoaderCircle className="spin" />
+                    )}
+                    <span>{stageTitles[s.node] || s.node}</span>
+                    <small>{s.finished ? "Finished" : "Started"}</small>
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+          {trace && (
+            <details>
+              <summary>
+                View trace details <ChevronDown />
+              </summary>
+              <small>
+                Run {rid}
+                <br />
+                Trace {trace}
+              </small>
+            </details>
           )}
         </div>
       )}
+      {live && <Answer text={live} sources={ev} open={open} />}
       {err && (
         <div className="delivery-error">
           <p role="alert">{err}</p>
@@ -328,7 +482,7 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
         }}
       >
         {hist.error && <p role="alert">{errorText(hist.error)}</p>}
-        {hist.isPending && <p>Loading conversation…</p>}
+        {hist.isPending && <ConversationLoading />}
         {metadata && !messages.length && !busy && !pending && (
           <div className="welcome compact">
             <span className="heroicon">
@@ -336,6 +490,21 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
             </span>
             <h1>How can I help?</h1>
             <p>Ask a support question to search your knowledge sources.</p>
+            <div className="suggestions" aria-label="Suggested questions">
+              {suggestions.map((s, i) => (
+                <button
+                  key={s}
+                  onClick={() => {
+                    setQ(s);
+                    input.current?.focus();
+                  }}
+                >
+                  {i === 2 ? <Ticket /> : <BookOpen />}
+                  <span>{s}</span>
+                  <ArrowUpRight />
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {messages.map((m) => (
@@ -359,9 +528,13 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
                     m.status,
                   ) && (
                     <>
-                      <small>{m.status === "cancelled" ? "Request cancelled." :
-                        m.status === "interrupted" ? "Execution was interrupted before the answer was saved." :
-                        "The request failed before an answer was saved."}</small>
+                      <small>
+                        {m.status === "cancelled"
+                          ? "Request cancelled."
+                          : m.status === "interrupted"
+                            ? "Execution was interrupted before the answer was saved."
+                            : "The request failed before an answer was saved."}
+                      </small>
                       <Button
                         variant="ghost"
                         disabled={busy}
@@ -374,17 +547,19 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
                 </>
               ) : (
                 <>
-                    {!!m.result?.result.counters?.answered_parts && !!(m.result.result.counters.unanswered_parts || m.result.result.counters.partial_parts) && (
-                      <small>Partial answer</small>
-                    )}
-                    <Answer
-                      text={answerText(m)}
+                  {!!m.result?.result.counters?.answered_parts &&
+                    !!(
+                      m.result.result.counters.unanswered_parts ||
+                      m.result.result.counters.partial_parts
+                    ) && <small>Partial answer</small>}
+                  <Answer
+                    text={answerText(m)}
                     sources={m.result?.result.response?.sources || []}
                     open={open}
                   />
                   <footer className="answer-footer">
                     <div className="actions">
-                        <CopyButton text={answerText(m)} label="Copy answer" />
+                      <CopyButton text={answerText(m)} label="Copy answer" />
                       <Feedback m={m} path={path} />
                       {messages.some(
                         (u) => u.role === "user" && u.run_id === m.run_id,
@@ -467,6 +642,7 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
           }}
         >
           <textarea
+            ref={input}
             aria-label="Message"
             placeholder="Ask a support question…"
             value={q}
@@ -496,9 +672,22 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
               />{" "}
               Use conversation context
             </label>
-            <Button disabled={busy || q.trim().length < 3}>
-              Send <ArrowUp />
-            </Button>
+            <div className="compose-actions">
+              {busy && !closedForCancellation && (
+                <button
+                  type="button"
+                  className="stop-run"
+                  disabled={!rid || stopping}
+                  onClick={cancel}
+                >
+                  <Square aria-hidden="true" />
+                  {stopping ? "Stopping…" : "Stop generating"}
+                </button>
+              )}
+              <Button disabled={!metadata || busy || q.trim().length < 3}>
+                Send <ArrowUp />
+              </Button>
+            </div>
           </footer>
         </form>
         {metadata && <small>History expires {date(metadata.expires_at)}</small>}

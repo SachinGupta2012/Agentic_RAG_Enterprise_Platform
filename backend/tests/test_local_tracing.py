@@ -112,7 +112,15 @@ def test_stream_trace_follows_worker_and_replay(traced):
     assert all(s.context.trace_id == worker.context.trace_id for s in nodes)
     (attempt,) = [s for s in spans if s.name == "generation.http_attempt"]
     resolution = next(s for s in spans if s.name == "workflow.resolution")
-    assert attempt.parent.span_id == resolution.context.span_id
+    generation = next(s for s in spans if s.name == "generation.draft")
+    assert attempt.parent.span_id == generation.context.span_id
+    assert generation.parent.span_id == resolution.context.span_id
+    stages = {
+        s.attributes["stage"]: s.attributes.get("source_keys")
+        for s in spans
+        if s.name == "evidence.stage"
+    }
+    assert stages["ticket_ranked"] == stages["prompt_delivered"] == stages["claim_citations"]
     assert len(backend.calls) == len(store.requests) == history.finish.await_count == 1
     events = [e.name for e in requests[0].events]
     assert events == [
