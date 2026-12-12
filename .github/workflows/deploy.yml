@@ -57,4 +57,8 @@ jobs:
           curl -fsS --max-time 90 --retry 3 --retry-all-errors "${url}health" | jq -e '.status=="ok"'
           status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "${url}api/v1/conversations")
           test "$status" = 401
+          guest=$(openssl rand -hex 32)
+          echo "::add-mask::$guest"
+          curl -fsS --max-time 45 -H "Authorization: Bearer guest.$guest" \
+            "${url}api/v1/conversations?limit=1" | jq -e '. == []'
           echo "Vercel public setting: VITE_API_ORIGIN=${url%/}" >> "$GITHUB_STEP_SUMMARY"

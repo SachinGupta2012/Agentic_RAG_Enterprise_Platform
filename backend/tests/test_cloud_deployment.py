@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 from deploy import runtime
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 
@@ -21,7 +21,9 @@ def test_cloud_access_requires_owner_and_does_not_echo_tokens():
     def private():
         return {"ok": True}
 
-    app.add_middleware(runtime.OwnerAccess, digest=hashlib.sha256(b"test-owner").hexdigest())
+    app.add_middleware(
+        runtime.WorkspaceAccess, application=app, digest=hashlib.sha256(b"test-owner").hexdigest()
+    )
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
         for token in ("", "Bearer wrong", "test-owner"):
@@ -44,7 +46,9 @@ async def test_worker_skips_duplicate_and_recovers_pending_dispatch(monkeypatch)
         pending_cloud_runs=AsyncMock(return_value=[(cid, rid)]),
     )
     monkeypatch.setattr("app.db.session.create_database", lambda settings: (engine, None))
-    monkeypatch.setattr("app.services.conversations.ConversationService", lambda *args: history)
+    monkeypatch.setattr(
+        "app.services.conversations.ConversationService", lambda *args, **kwargs: history
+    )
     dispatch = Mock()
     monkeypatch.setattr(runtime, "dispatch", dispatch)
     await runtime.work({"cid": str(cid), "rid": str(rid)})
@@ -54,3 +58,30 @@ async def test_worker_skips_duplicate_and_recovers_pending_dispatch(monkeypatch)
     history.maintenance.assert_awaited_once()
     dispatch.assert_called_once_with(cid, rid)
     assert engine.dispose.await_count == 2
+
+
+def test_guest_can_use_both_search_routes_and_no_admin_endpoint():
+    app = FastAPI()
+    admit = AsyncMock()
+    app.state.conversations = SimpleNamespace(admit_guest=admit)
+
+    @app.post("/api/v1/documents/search")
+    @app.post("/api/v1/retrieval/search")
+    def search(request: Request):
+        return {"workspace": request.state.guest_workspace}
+
+    app.add_middleware(runtime.WorkspaceAccess, application=app, digest="0" * 64)
+    with TestClient(app) as client:
+        secret = "guest." + "a" * 64
+        headers = {"Authorization": "Bearer " + secret}
+        key = hashlib.sha256(secret.encode()).hexdigest()
+        for collection in ("retrieval", "documents"):
+            response = client.post(f"/api/v1/{collection}/search", headers=headers)
+            assert response.json() == {"workspace": key}
+            assert "no-store" in response.headers["Cache-Control"]
+            admit.assert_awaited_with(key, "search")
+        assert client.get("/openapi.json", headers=headers).status_code == 403
+        assert client.post("/api/v1/orchestration/run", headers=headers).status_code == 403
+        admit.side_effect = HTTPException(429, "Limit reached", headers={"Retry-After": "30"})
+        limited = client.post("/api/v1/documents/search", headers=headers)
+        assert limited.status_code == 429 and limited.headers["Retry-After"] == "30"

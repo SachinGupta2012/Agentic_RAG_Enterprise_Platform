@@ -12,11 +12,19 @@ from app.db.base import Base
 
 class Conversation(Base):
     __tablename__ = "conversations"
+    workspace: Mapped[str] = mapped_column(String(64), server_default="", index=True)
     title: Mapped[str | None] = mapped_column(String(100))
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     next_sequence: Mapped[int] = mapped_column(default=1)
+
+
+class GuestBudget(Base):
+    __tablename__ = "guest_budgets"
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    resets_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    used: Mapped[int]
 
 
 class Message(Base):

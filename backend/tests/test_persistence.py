@@ -220,6 +220,82 @@ async def history(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.integration
+async def test_guest_isolation_and_shared_quota(history: ConversationService, monkeypatch) -> None:
+    from uuid import UUID
+
+    fixed_time = now()
+    monkeypatch.setattr("app.services.conversations.now", lambda: fixed_time)
+    settings = history.settings.model_copy(
+        update={
+            "guest_limits": {
+                "workspace": (10, 50),
+                "search": (1, 2),
+                "chat": (1, 2),
+                "chat_daily": (1, 2),
+            }
+        }
+    )
+    a, b, c = (ConversationService(history.sessions, settings, workspace=key * 64) for key in "abc")
+    legacy = await history.create()
+    cid = UUID((await a.create())["id"])
+    other = UUID((await b.create())["id"])
+    assert [r["id"] for r in await a.list_conversations(0, 50)] == [str(cid)]
+    assert [r["id"] for r in await history.list_conversations(0, 50)] == [legacy["id"]]
+    turn = submission(str(uuid4()))
+    run = await a.reserve_run(cid, turn, streaming=True, context=False, regenerate=None)
+    for call in (
+        b.history_page(cid, 0, 10),
+        b.rename(cid, "another name"),
+        b.messages(cid, 0, 10),
+        b.stream_run(cid, run.id, "cancellation.requested"),
+        b.stream_for_request(cid, UUID(turn.idempotency_key)),
+        b.read_run(cid, run.id),
+        b.feedback(cid, uuid4(), FeedbackRequest(positive=True)),
+        b.begin(cid, submission()),
+        a.history_page(UUID(legacy["id"]), 0, 10),
+    ):
+        with pytest.raises(HTTPException) as denied:
+            await call
+        assert denied.value.status_code == 404
+    await b.purge(cid)
+    assert (await a.history_page(cid, 0, 10))["id"] == cid
+    with pytest.raises(HTTPException) as replay:
+        await a.reserve_run(cid, turn, streaming=True, context=False, regenerate=None)
+    assert replay.value.status_code == 409
+    with pytest.raises(HTTPException) as limited:
+        await a.begin(cid, submission("second"))
+    assert limited.value.status_code == 429
+    await b.begin(other, submission())
+    await a.admit_guest(a.workspace, "search")
+    with pytest.raises(HTTPException):
+        await a.admit_guest(a.workspace, "search")
+    await b.admit_guest(b.workspace, "search")
+    with pytest.raises(HTTPException) as global_limit:
+        await c.admit_guest(c.workspace, "search")
+    assert global_limit.value.status_code == 429
+
+    # Exercise the public HTTP dependency as well as the database predicates.
+    import httpx
+    from deploy.runtime import WorkspaceAccess
+
+    app = create_app()
+    app.state.conversations = history
+    public = WorkspaceAccess(app, "0" * 64, app)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=public), base_url="http://localhost"
+    ) as http:
+        first = {"Authorization": "Bearer guest." + "1" * 64}
+        second = {"Authorization": "Bearer guest." + "2" * 64}
+        root = "/api/v1/conversations"
+        created = await http.post(root, headers=first)
+        assert created.status_code == 201
+        path = root + "/" + created.json()["id"] + "/history"
+        assert (await http.get(path, headers=first)).status_code == 200
+        assert (await http.get(path, headers=second)).status_code == 404
+        assert (await http.get(root, headers=second)).json() == []
+
+
+@pytest.mark.integration
 async def test_sse_real_workflow_replay_on_http(history: ConversationService) -> None:
     import json
     from types import SimpleNamespace

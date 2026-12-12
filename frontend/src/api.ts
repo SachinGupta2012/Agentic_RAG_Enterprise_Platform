@@ -3,25 +3,35 @@ if (configuredOrigin && !/^https:\/\/[a-z0-9.-]+$/.test(configuredOrigin))
   throw new Error("VITE_API_ORIGIN must be an HTTPS origin.");
 export const hosted = Boolean(configuredOrigin);
 export const base = configuredOrigin + "/api/v1";
-let ownerToken = "";
+let browserCredential: Promise<string> | undefined;
 
-export function apiFetch(url: string, init: RequestInit = {}) {
-  const headers = new Headers(init.headers);
-  if (hosted && ownerToken) {
-    if (!url.startsWith(base + "/")) throw new Error("Unexpected API destination.");
-    headers.set("Authorization", "Bearer " + ownerToken);
-  }
-  return fetch(url, { ...init, headers, redirect: "error" });
+function guestCredential(): Promise<string> {
+  const load = () => {
+    const key = "support.guest.v1";
+    const existing = localStorage.getItem(key);
+    if (existing && /^guest\.[0-9a-f]{64}$/.test(existing)) return existing;
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const token = "guest." + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem(key, token);
+    return token;
+  };
+  // Synchronize first use across tabs sharing the same browser profile.
+  browserCredential ??= (navigator.locks
+    ? navigator.locks.request("support.guest.v1", load)
+    : Promise.resolve().then(load)).catch(() => {
+      browserCredential = undefined;
+      throw new Error("Allow site storage to use your private guest workspace.");
+    });
+  return browserCredential;
 }
 
-export async function signIn(token: string) {
-  ownerToken = token.trim();
-  try {
-    await request("/conversations?limit=1");
-  } catch (error) {
-    ownerToken = "";
-    throw error;
+export async function apiFetch(url: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  if (hosted) {
+    if (!url.startsWith(base + "/")) throw new Error("Unexpected API destination.");
+    headers.set("Authorization", "Bearer " + await guestCredential());
   }
+  return fetch(url, { ...init, headers, redirect: "error" });
 }
 export async function request<T>(
   path: string,

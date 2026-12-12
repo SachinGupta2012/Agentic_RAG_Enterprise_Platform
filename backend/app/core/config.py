@@ -33,6 +33,13 @@ class Settings(BaseSettings):
     database_direct_url: SecretStr = SecretStr("")
     persistence_enabled: bool = False
     cloud_worker_name: str = ""
+    # (per browser, shared across all guests); per minute except chat_daily.
+    guest_limits: dict[str, tuple[int, int]] = {
+        "chat": (3, 6),
+        "chat_daily": (15, 100),
+        "search": (12, 60),
+        "workspace": (90, 300),
+    }
     observability_enabled: bool = False
     observability_export: Literal["console", "collector"] = "console"
     observability_collector_port: int = Field(default=4318, ge=1, le=65535)

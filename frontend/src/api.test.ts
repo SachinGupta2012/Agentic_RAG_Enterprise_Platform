@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { readFrames } from "./api";
 const frame = (i: number) =>
   "id: r:" +
@@ -32,4 +32,36 @@ it("reassembles fragmented UTF-8 and ignores duplicate events and heartbeat comm
 });
 it("detects missing events", async () => {
   await expect(decode(frame(2))).rejects.toThrow("interrupted");
+});
+
+it("starts a hosted guest without signing in and reuses its secret across reloads", async () => {
+  const storage = new Map<string, string>();
+  vi.stubEnv("VITE_API_ORIGIN", "https://support.example");
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  vi.stubGlobal("navigator", {});
+  const network = vi.fn(async (_url: string, options: RequestInit) =>
+    new Response(new Headers(options.headers).get("Authorization")));
+  vi.stubGlobal("fetch", network);
+  try {
+    const visit = async () => {
+      vi.resetModules();
+      const api = await import("./api");
+      return (await api.apiFetch(api.base + "/conversations")).text();
+    };
+    const first = await visit();
+    expect(first).toMatch(/^Bearer guest\.[0-9a-f]{64}$/);
+    expect(await visit()).toBe(first);
+    storage.clear();
+    expect(await visit()).not.toBe(first);
+    const api = await import("./api");
+    await expect(api.apiFetch("https://other.example")).rejects.toThrow("destination");
+    expect(network).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  }
 });

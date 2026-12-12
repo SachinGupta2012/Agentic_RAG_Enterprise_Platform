@@ -12,6 +12,13 @@ permissions:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: synthetic-test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       UV_PYTHON: "3.12"
     steps:
@@ -43,6 +50,13 @@ jobs:
 
       - name: Tests
         run: uv run --no-sync pytest -q -m 'not integration' --ignore=backend/tests/test_preprocessing.py --ignore=backend/tests/test_legacy_cleanup.py
+
+      - name: Guest isolation and shared quotas on disposable PostgreSQL
+        env:
+          RUN_PERSISTENCE_INTEGRATION: '1'
+          DATABASE_URL: postgresql://postgres:synthetic-test@localhost/postgres
+          DATABASE_DIRECT_URL: postgresql://postgres:synthetic-test@localhost/postgres
+        run: uv run --no-sync pytest -q backend/tests/test_persistence.py::test_guest_isolation_and_shared_quota
 
   frontend:
     runs-on: ubuntu-latest

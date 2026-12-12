@@ -29,6 +29,9 @@ async def service(request: Request) -> AsyncIterator[ConversationService]:
         fields(reason="persistence_disabled")
         raise HTTPException(503, "Persistence is disabled.")
     try:
+        workspace = getattr(request.state, "guest_workspace", None)
+        if workspace is not None:
+            history = ConversationService(history.sessions, history.settings, workspace=workspace)
         yield history
     except SQLAlchemyError:
         fields(reason="storage_unavailable")

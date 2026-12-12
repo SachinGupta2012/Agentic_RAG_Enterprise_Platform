@@ -16,7 +16,7 @@ By default the API and worker share the account's regional Lambda concurrency po
 
 ## 3. Set the backend credentials
 
-Generate a random owner token locally. Keep the first line in your password manager. Put only the second line in the AWS parameter as `OWNER_TOKEN_SHA256`.
+The hosted UI opens a guest workspace automatically. The existing owner credential remains available for private API access to legacy owner history. Keep that credential in your password manager. For a new installation, generate it locally and put only the second line in the AWS parameter as `OWNER_TOKEN_SHA256`.
 
 ```powershell
 uv run --no-sync python -c "import hashlib,secrets; t=secrets.token_urlsafe(32); print(t); print(hashlib.sha256(t.encode()).hexdigest())"
@@ -56,7 +56,9 @@ Close that terminal after migration. The staging functions use this schema by de
 
 1. Open **GitHub → Actions → Deploy AWS Lambda → Run workflow**, select `main`, and run it. The workflow checks the backend and frontend, builds Linux images, deploys their immutable digests, calls `/health`, and verifies that anonymous history access returns HTTP 401.
 2. Copy `VITE_API_ORIGIN` from the successful run summary to **Vercel → Project settings → Environment Variables**, then redeploy the frontend. This public HTTPS address is the only backend value Vercel needs. Use the exact production origin configured in GitHub. Arbitrary preview domains cannot call the staging API.
-3. Open the Vercel site and sign in with the original owner token. The tab keeps it in memory and asks again on refresh. Send a question, close the tab during generation, reopen the conversation and verify a single saved answer with working citations. Verify feedback, deletion and both searches. A passing health check alone does not approve the release.
+3. Open the Vercel production domain. The browser generates a random guest credential and saves it in site storage. Chat and both searches open immediately. Send a question, refresh and reopen its saved answer. An independent browser profile should see empty history and cannot open the first profile's chat URL. The API applies the same scope to messages, citations, feedback, deletion, cancellation and stream replay. Clearing browser data loses access. Conversations expire under the existing retention policy.
+
+For an existing deployment, apply migration `0003_guest_workspaces` before releasing the new backend. Legacy history belongs to the owner. Keep the workspace-aware schema and backend together after guest data exists. Request limits are shared across Lambda instances through Neon. By default one browser can submit three new turns per minute and 15 per UTC day, with six per minute and 100 per day across guests. Both searches and their index health checks share a separate budget of 12 requests per browser per minute and 60 across guests. Clearing browser data cannot reset the shared limits.
 
 ## Operate and recover
 

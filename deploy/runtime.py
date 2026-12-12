@@ -6,10 +6,13 @@ import hmac
 import json
 import logging
 import os
+import re
 from functools import lru_cache
 from uuid import UUID
 
+from fastapi import HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
@@ -52,10 +55,11 @@ def configure():
     return digest
 
 
-class OwnerAccess:
-    def __init__(self, app, digest):
+class WorkspaceAccess:
+    def __init__(self, app, digest, application):
         self.app = app
         self.digest = digest
+        self.application = application
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and (scope["path"], scope["method"]) != ("/health", "GET"):
@@ -65,15 +69,66 @@ class OwnerAccess:
                 if len(headers) == 1 and headers[0].startswith("Bearer ")
                 else ""
             )
-            if not token or not hmac.compare_digest(
+            if re.fullmatch(r"guest\.[0-9a-f]{64}", token):
+                prefix = "/api/v1/"
+                path = scope["path"].removeprefix(prefix)
+                method = scope["method"]
+                if path == "conversations" or path.startswith("conversations/"):
+                    category = "workspace"
+                elif (method, path) in {
+                    ("GET", "documents/health"),
+                    ("POST", "documents/search"),
+                    ("GET", "retrieval/health"),
+                    ("POST", "retrieval/search"),
+                }:
+                    category = "search"
+                else:
+                    await JSONResponse(
+                        {"detail": "Unavailable in the guest workspace."}, status_code=403
+                    )(scope, receive, send)
+                    return
+                workspace = hashlib.sha256(token.encode()).hexdigest()
+                history = getattr(self.application.state, "conversations", None)
+                try:
+                    if history is None:
+                        raise HTTPException(503, "Guest workspace temporarily unavailable.")
+                    await history.admit_guest(workspace, category)
+                except HTTPException as exc:
+                    await JSONResponse(
+                        {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers
+                    )(scope, receive, send)
+                    return
+                except SQLAlchemyError:
+                    await JSONResponse(
+                        {"detail": "Guest workspace temporarily unavailable."}, status_code=503
+                    )(scope, receive, send)
+                    return
+                scope = {**scope, "state": {**scope.get("state", {}), "guest_workspace": workspace}}
+            elif not token or not hmac.compare_digest(
                 hashlib.sha256(token.encode()).hexdigest(), self.digest
             ):
                 await JSONResponse(
-                    {"detail": "Sign in to Support Desk."},
+                    {"detail": "Workspace credential required."},
                     status_code=401,
                     headers={"Cache-Control": "no-store"},
                 )(scope, receive, send)
                 return
+            original_send = send
+
+            async def send_private(message):
+                if message["type"] == "http.response.start":
+                    headers = [
+                        (k, v)
+                        for k, v in message.get("headers", [])
+                        if k.lower() != b"cache-control"
+                    ]
+                    message = {
+                        **message,
+                        "headers": [*headers, (b"cache-control", b"private, no-store")],
+                    }
+                await original_send(message)
+
+            send = send_private
         await self.app(scope, receive, send)
 
 
@@ -112,7 +167,7 @@ def api():
         await protected(scope, receive, send)
 
     return CORSMiddleware(
-        OwnerAccess(gateway, digest),
+        WorkspaceAccess(gateway, digest, application),
         allow_origins=json.loads(os.environ["API_BROWSER_ORIGINS"]),
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "Last-Event-ID"],
@@ -134,7 +189,7 @@ async def work(event):
 
     settings = get_settings()
     engine, sessions = create_database(settings)
-    history = ConversationService(sessions, settings)
+    history = ConversationService(sessions, settings, workspace=None)
     try:
         if event == {"maintenance": True}:
             await history.maintenance()

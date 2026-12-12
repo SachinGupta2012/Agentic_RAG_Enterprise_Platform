@@ -17,7 +17,7 @@ Phases 0–4 are implemented. The current backend provides:
 - offline retrieval, grounding, and authoritative policy evaluation tools.
 
 Phase 4 is provisionally closed. This is a development milestone, not a production-readiness claim.
-The current deployment scope is single-user. Phase 5 quality acceptance and Phase 6 durable
+Hosted visitors can search tickets and documents in a private browser workspace. Phase 5 quality acceptance and Phase 6 durable
 PostgreSQL persistence are tracked in [the phase plan](docs/12_QUALITY_AND_PERSISTENCE_PLAN.md).
 Persistence is implemented, migrated and locally enabled on Neon, with four live persistence tests
 and a separate-process restart check passed. The Phase 4 closure checks passed 327 tests (6 skips);

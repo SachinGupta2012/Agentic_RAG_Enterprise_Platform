@@ -11,14 +11,22 @@ from psycopg import Error as DriverError
 from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import case, delete, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.agents.state import OrchestrationResult
 from app.core.config import Settings
-from app.models.persistence import Citation, Conversation, Feedback, Message, WorkflowRun
+from app.models.persistence import (
+    Citation,
+    Conversation,
+    Feedback,
+    GuestBudget,
+    Message,
+    WorkflowRun,
+)
 from app.observability import async_span, fields
 from app.retrieval.pii import redact_pii
 from app.schemas.conversations import FeedbackRequest, SubmitMessage
@@ -120,6 +128,7 @@ class ConversationService:
                     "UPDATE {s}.workflow_runs AS r SET stream=jsonb_set(r.stream, '{{events}}', "
                     "(r.stream->'events') || %s) FROM {s}.conversations AS c "
                     "WHERE r.id=%s AND r.conversation_id=%s AND c.id=r.conversation_id "
+                    "AND (%s::text IS NULL OR c.workspace=%s) "
                     "AND c.expires_at > now() AND r.status='running' "
                     "AND r.stream->'events' IS NOT NULL "
                     "AND (r.stream->>'cancel_requested')::boolean IS NOT TRUE RETURNING r.*"
@@ -135,7 +144,10 @@ class ConversationService:
                                 "set_config('lock_timeout', %s, true)",
                                 (timeout, timeout),
                             )
-                            await cursor.execute(progress_sql, (Jsonb(list(entries)), rid, cid))
+                            await cursor.execute(
+                                progress_sql,
+                                (Jsonb(list(entries)), rid, cid, self.workspace, self.workspace),
+                            )
                         row = await cursor.fetchone()
                 except DriverError:
                     raise SQLAlchemyError("Progress persistence failed.") from None
@@ -147,7 +159,10 @@ class ConversationService:
                 select(WorkflowRun)
                 .join(Conversation, Conversation.id == WorkflowRun.conversation_id)
                 .where(
-                    WorkflowRun.id == rid, Conversation.id == cid, Conversation.expires_at > now()
+                    WorkflowRun.id == rid,
+                    Conversation.id == cid,
+                    self.workspace_filter,
+                    Conversation.expires_at > now(),
                 )
             )
             if kind:
@@ -194,6 +209,7 @@ class ConversationService:
                 .join(Conversation, Conversation.id == WorkflowRun.conversation_id)
                 .where(
                     Conversation.id == identity,
+                    self.workspace_filter,
                     Conversation.expires_at > now(),
                     WorkflowRun.idempotency_key == str(key),
                 )
@@ -259,9 +275,54 @@ class ConversationService:
                 "messages": messages,
             }
 
-    def __init__(self, sessions: async_sessionmaker, settings: Settings) -> None:
+    def __init__(
+        self, sessions: async_sessionmaker, settings: Settings, *, workspace: str | None = ""
+    ) -> None:
         self.sessions = sessions
         self.settings = settings
+        self.workspace = workspace
+
+    @property
+    def workspace_filter(self) -> ColumnElement[bool]:
+        # Only the private Lambda worker receives None, so it can finish any claimed run.
+        return true() if self.workspace is None else Conversation.workspace == self.workspace
+
+    async def admit_guest(self, workspace: str, category: str) -> None:
+        async with self.sessions.begin() as session:
+            await self.bounds(session)
+            await self.charge_guest(session, workspace, category)
+
+    async def charge_guest(self, session: AsyncSession, workspace: str, category: str) -> None:
+        guest, shared = self.settings.guest_limits[category]
+        windows = [(60, guest, shared)]
+        if category == "chat":
+            windows.append((86400, *self.settings.guest_limits["chat_daily"]))
+        at = now()
+        for seconds, individual_limit, shared_limit in windows:
+            end = datetime.fromtimestamp((int(at.timestamp()) // seconds + 1) * seconds, UTC)
+            for who, limit in (("all", shared_limit), (workspace, individual_limit)):
+                counter = insert(GuestBudget).values(
+                    key=f"{category}:{seconds}:{who}", used=1, resets_at=end
+                )
+                expired = GuestBudget.resets_at <= at
+                accepted = await session.scalar(
+                    counter.on_conflict_do_update(
+                        index_elements=[GuestBudget.key],
+                        set_={
+                            "used": case((expired, 1), else_=GuestBudget.used + 1),
+                            "resets_at": end,
+                        },
+                        where=expired | (GuestBudget.used < limit),
+                    ).returning(GuestBudget.used)
+                )
+                if accepted is None:
+                    raise HTTPException(
+                        429,
+                        "Guest usage limit reached. Please try again later.",
+                        headers={
+                            "Retry-After": str(max(1, int(end.timestamp()) - int(at.timestamp())))
+                        },
+                    )
 
     async def bounds(self, session: AsyncSession) -> None:
         timeout = str(self.settings.database_timeout_seconds * 1000)
@@ -275,7 +336,9 @@ class ConversationService:
 
     async def conversation(self, session: AsyncSession, identity: UUID) -> Conversation:
         row = await session.scalar(
-            select(Conversation).where(Conversation.id == identity).with_for_update()
+            select(Conversation)
+            .where(Conversation.id == identity, self.workspace_filter)
+            .with_for_update()
         )
         if row is None or row.expires_at <= now():
             raise HTTPException(404, "Conversation not found.")
@@ -287,6 +350,7 @@ class ConversationService:
             await self.bounds(session)
             created = now()
             row = Conversation(
+                workspace=self.workspace or "",
                 created_at=created,
                 expires_at=created + timedelta(days=self.settings.persistence_retention_days),
             )
@@ -298,7 +362,9 @@ class ConversationService:
     async def list_conversations(self, offset: int, limit: int, q: str = "") -> list[dict]:
         async with self.sessions.begin() as session:
             await self.bounds(session)
-            query = select(Conversation).where(Conversation.expires_at > now())
+            query = select(Conversation).where(
+                Conversation.expires_at > now(), self.workspace_filter
+            )
             if q:
                 query = query.where(
                     Conversation.title.icontains(q, autoescape=True)
@@ -326,13 +392,16 @@ class ConversationService:
         async with self.sessions.begin() as session:
             await self.bounds(session)
             # Cascade removes messages, runs, citations and feedback, including active runs.
-            await session.execute(delete(Conversation).where(Conversation.id == identity))
+            await session.execute(
+                delete(Conversation).where(Conversation.id == identity, self.workspace_filter)
+            )
 
     @async_span("persistence.maintenance")
     async def maintenance(self) -> None:
         async with self.sessions.begin() as session:
             await self.bounds(session)
             timestamp = now()
+            await session.execute(delete(GuestBudget).where(GuestBudget.resets_at <= timestamp))
             await session.execute(delete(Conversation).where(Conversation.expires_at <= timestamp))
             await session.execute(
                 update(WorkflowRun)
@@ -395,6 +464,8 @@ class ConversationService:
                 raise HTTPException(409, {"run_id": str(prior.id), "status": prior.status})
             if not allow_new:
                 raise HTTPException(429, "Workflow capacity reached.", headers={"Retry-After": "2"})
+            if self.workspace:
+                await self.charge_guest(session, self.workspace, "chat")
             timestamp = now()
             metadata = None
             if streaming:
