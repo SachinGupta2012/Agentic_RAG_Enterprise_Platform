@@ -114,7 +114,7 @@ def start_collector(settings: Settings) -> subprocess.Popen | None:
             cwd=ROOT,
             env=env,
             stdin=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
     except OSError:
         log.warning("Collector could not start. Check OBSERVABILITY_COLLECTOR_EXECUTABLE.")
