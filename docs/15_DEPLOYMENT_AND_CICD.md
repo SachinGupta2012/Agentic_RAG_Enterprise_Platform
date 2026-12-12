@@ -6,7 +6,7 @@ The React application runs on Vercel. Its browser client calls a streaming Lambd
 
 Use one AWS region that supports Lambda Function URL response streaming. Choose an exact Vercel origin you control, for example `https://your-support-desk.vercel.app`. You can import the repository into Vercel now to reserve the project address. Select `frontend` as the root and Vite as the framework. The API URL becomes available in step 5.
 
-Check your regional Lambda concurrency quota can accommodate six reserved executions while retaining AWS's required unreserved capacity. Set an AWS Budget notification. The public Function URL uses application authentication, so anonymous requests can still incur invocation charges. Image storage, logs, scheduled work and other services have their own billing rules. This deployment has no VPC or NAT gateway. [Lambda pricing](https://aws.amazon.com/lambda/pricing/) · [Response streaming](https://docs.aws.amazon.com/lambda/latest/dg/configuration-response-streaming.html)
+By default the API and worker share the account's regional Lambda concurrency pool. Other functions can compete for that capacity. To set per-function limits later, enable the stack parameter `ReserveConcurrency` only when six units are available to reserve above the account's required minimum. Set an AWS Budget notification. The public Function URL uses application authentication, so anonymous requests can still incur invocation charges. Image storage, logs, scheduled work and other services have their own billing rules. This deployment has no VPC or NAT gateway. [Lambda pricing](https://aws.amazon.com/lambda/pricing/) · [Response streaming](https://docs.aws.amazon.com/lambda/latest/dg/configuration-response-streaming.html)
 
 ## 2. Bootstrap AWS once
 
@@ -59,6 +59,8 @@ Close that terminal after migration. The staging functions use this schema by de
 3. Open the Vercel site and sign in with the original owner token. The tab keeps it in memory and asks again on refresh. Send a question, close the tab during generation, reopen the conversation and verify a single saved answer with working citations. Verify feedback, deletion and both searches. A passing health check alone does not approve the release.
 
 ## Operate and recover
+
+If the first creation of `support-desk-stage` fails, inspect its Events tab. Once the application stack reaches `ROLLBACK_COMPLETE`, delete that failed application stack and wait for deletion to finish. Keep `support-desk-stage-bootstrap`. Start a fresh deployment from the current `main` branch to pick up the correction.
 
 CloudWatch holds API and worker logs for seven days. The laptop's Collector is local-only. Hosted Langfuse/Grafana export for Lambda requires a separate cloud telemetry configuration. No cloud smoke test uses customer prompts automatically.
 

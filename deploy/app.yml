@@ -3,9 +3,16 @@ Description: Single-user Support Desk staging with streaming delivery and indepe
 Parameters:
   ApiImage: {Type: String}
   WorkerImage: {Type: String}
+  ReserveConcurrency:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+    Description: Reserve four API and two worker executions when regional capacity permits.
   FrontendOrigin:
     Type: String
     AllowedPattern: 'https://[a-z0-9.-]+'
+Conditions:
+  UseReservedConcurrency: !Equals [!Ref ReserveConcurrency, 'true']
 Resources:
   ApiLogs:
     Type: AWS::Logs::LogGroup
@@ -23,7 +30,7 @@ Resources:
       Role: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/support-desk-stage-runtime
       Timeout: 210
       MemorySize: 1024
-      ReservedConcurrentExecutions: 2
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, 2, !Ref 'AWS::NoValue']
       Environment:
         Variables:
           CONFIG_PARAMETER: /support-desk/stage/config
@@ -43,7 +50,7 @@ Resources:
       Role: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/support-desk-stage-runtime
       Timeout: 240
       MemorySize: 1024
-      ReservedConcurrentExecutions: 4
+      ReservedConcurrentExecutions: !If [UseReservedConcurrency, 4, !Ref 'AWS::NoValue']
       Environment:
         Variables:
           CONFIG_PARAMETER: /support-desk/stage/config
