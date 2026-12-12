@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Single-user Support Desk staging with streaming delivery and independent durable work.
+Parameters:
+  ApiImage: {Type: String}
+  WorkerImage: {Type: String}
+  FrontendOrigin:
+    Type: String
+    AllowedPattern: 'https://[a-z0-9.-]+'
+Resources:
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/lambda/support-desk-stage-api, RetentionInDays: 7}
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/lambda/support-desk-stage-worker, RetentionInDays: 7}
+  Worker:
+    Type: AWS::Lambda::Function
+    DependsOn: WorkerLogs
+    Properties:
+      FunctionName: support-desk-stage-worker
+      PackageType: Image
+      Code: {ImageUri: !Ref WorkerImage}
+      Role: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/support-desk-stage-runtime
+      Timeout: 210
+      MemorySize: 1024
+      ReservedConcurrentExecutions: 2
+      Environment:
+        Variables:
+          CONFIG_PARAMETER: /support-desk/stage/config
+          CLOUD_WORKER_NAME: support-desk-stage-worker
+          DATABASE_SCHEMA: support_desk_stage
+          PERSISTENCE_ENABLED: 'true'
+          ORCHESTRATION_ENABLED: 'true'
+          PERSISTENCE_LEASE_SECONDS: '420'
+          DATABASE_POOL_SIZE: '1'
+  Api:
+    Type: AWS::Lambda::Function
+    DependsOn: ApiLogs
+    Properties:
+      FunctionName: support-desk-stage-api
+      PackageType: Image
+      Code: {ImageUri: !Ref ApiImage}
+      Role: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/support-desk-stage-runtime
+      Timeout: 240
+      MemorySize: 1024
+      ReservedConcurrentExecutions: 4
+      Environment:
+        Variables:
+          CONFIG_PARAMETER: /support-desk/stage/config
+          CLOUD_WORKER_NAME: !Ref Worker
+          DATABASE_SCHEMA: support_desk_stage
+          PERSISTENCE_ENABLED: 'true'
+          ORCHESTRATION_ENABLED: 'true'
+          PERSISTENCE_LEASE_SECONDS: '420'
+          DATABASE_POOL_SIZE: '1'
+          API_BROWSER_ORIGINS: !Sub '["${FrontendOrigin}"]'
+  WorkerRetries:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties: {FunctionName: !Ref Worker, Qualifier: '$LATEST', MaximumRetryAttempts: 1, MaximumEventAgeInSeconds: 300}
+  Maintenance:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: support-desk-stage-maintenance
+      ScheduleExpression: rate(5 minutes)
+      State: ENABLED
+      Targets:
+        - {Arn: !GetAtt Worker.Arn, Id: cleanup, Input: '{"maintenance":true}'}
+  ScheduledInvocation:
+    Type: AWS::Lambda::Permission
+    Properties: {FunctionName: !Ref Worker, Action: 'lambda:InvokeFunction', Principal: events.amazonaws.com, SourceArn: !GetAtt Maintenance.Arn}
+  ApiUrl:
+    Type: AWS::Lambda::Url
+    Properties: {TargetFunctionArn: !GetAtt Api.Arn, AuthType: NONE, InvokeMode: RESPONSE_STREAM}
+  UrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties: {FunctionName: !Ref Api, Action: 'lambda:InvokeFunctionUrl', Principal: '*', FunctionUrlAuthType: NONE}
+  UrlInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties: {FunctionName: !Ref Api, Action: 'lambda:InvokeFunction', Principal: '*', InvokedViaFunctionUrl: true}
+Outputs:
+  ApiUrl: {Value: !GetAtt ApiUrl.FunctionUrl}

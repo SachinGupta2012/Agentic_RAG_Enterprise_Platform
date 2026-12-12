@@ -6,7 +6,9 @@ import json
 from typing import Protocol
 
 from redis import Redis
+from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
+from redis.retry import Retry
 
 RerankValues = tuple[tuple[int, float], ...]
 
@@ -44,6 +46,7 @@ class ValkeyRerankCache:
             decode_responses=True,
             socket_connect_timeout=socket_timeout_seconds,
             socket_timeout=socket_timeout_seconds,
+            retry=Retry(NoBackoff(), 0),
             health_check_interval=30,
         )
 

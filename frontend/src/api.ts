@@ -1,10 +1,34 @@
-export const base = "/api/v1";
+const configuredOrigin = import.meta.env.VITE_API_ORIGIN?.replace(/\/$/, "") || "";
+if (configuredOrigin && !/^https:\/\/[a-z0-9.-]+$/.test(configuredOrigin))
+  throw new Error("VITE_API_ORIGIN must be an HTTPS origin.");
+export const hosted = Boolean(configuredOrigin);
+export const base = configuredOrigin + "/api/v1";
+let ownerToken = "";
+
+export function apiFetch(url: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  if (hosted && ownerToken) {
+    if (!url.startsWith(base + "/")) throw new Error("Unexpected API destination.");
+    headers.set("Authorization", "Bearer " + ownerToken);
+  }
+  return fetch(url, { ...init, headers, redirect: "error" });
+}
+
+export async function signIn(token: string) {
+  ownerToken = token.trim();
+  try {
+    await request("/conversations?limit=1");
+  } catch (error) {
+    ownerToken = "";
+    throw error;
+  }
+}
 export async function request<T>(
   path: string,
   method = "GET",
   body?: unknown,
 ): Promise<T> {
-  const r = await fetch(base + path, {
+  const r = await apiFetch(base + path, {
     method,
     headers: { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),

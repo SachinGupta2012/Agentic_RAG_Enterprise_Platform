@@ -290,6 +290,9 @@ class DocumentAnswerService:
         parts = partition_request(redacted)
         supported_parts = [part for part in parts if part.disposition == "supported"]
         notices = required_notices(parts)
+        client = self.clients.get(provider)
+        if supported_parts and isinstance(client, HTTPChatClient):
+            client.budget.check_available()
         retrieval = (
             self.retriever.retrieve(
                 FacetSearchRequest(

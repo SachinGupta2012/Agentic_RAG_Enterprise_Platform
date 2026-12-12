@@ -185,6 +185,23 @@ class ConversationService:
             conversation = await self.conversation(session, identity)
             conversation.title = redact_pii(title)[0][:100]
 
+    async def stream_for_request(self, identity: UUID, key: UUID) -> WorkflowRun:
+        """Recover a browser turn even if its first response headers were lost."""
+        async with self.sessions.begin() as session:
+            await self.bounds(session)
+            run = await session.scalar(
+                select(WorkflowRun)
+                .join(Conversation, Conversation.id == WorkflowRun.conversation_id)
+                .where(
+                    Conversation.id == identity,
+                    Conversation.expires_at > now(),
+                    WorkflowRun.idempotency_key == str(key),
+                )
+            )
+            if run is None or not run.stream:
+                raise HTTPException(404, "Turn has not been saved.")
+            return run
+
     async def history_page(self, identity: UUID, offset: int, limit: int) -> dict:
         async with self.sessions.begin() as session:
             await self.bounds(session)
@@ -346,6 +363,7 @@ class ConversationService:
         streaming: bool,
         context: bool,
         regenerate: UUID | None,
+        allow_new: bool = True,
     ) -> WorkflowRun:
         """Return the committed snapshot, also used as the first SSE delivery frame."""
         fingerprint = hashlib.sha256(submission.request.model_dump_json().encode()).hexdigest()
@@ -375,10 +393,17 @@ class ConversationService:
                 if prior.status == "completed":
                     return prior
                 raise HTTPException(409, {"run_id": str(prior.id), "status": prior.status})
+            if not allow_new:
+                raise HTTPException(429, "Workflow capacity reached.", headers={"Retry-After": "2"})
             timestamp = now()
             metadata = None
             if streaming:
                 metadata = new_stream()
+                if self.settings.cloud_worker_name:
+                    # Persist only options. The query is already stored in the redacted message.
+                    metadata["pending_request"] = submission.request.model_dump(
+                        mode="json", exclude={"query"}
+                    )
                 metadata.update(
                     context=context, regenerate=str(regenerate) if regenerate else None, topic=""
                 )
@@ -451,6 +476,49 @@ class ConversationService:
             run_id = run.id
             fields(run_id=str(run_id), stream_trace_id=(metadata or {}).get("trace_id"))
         return run
+
+    async def pending_cloud_runs(self) -> list[tuple[UUID, UUID]]:
+        async with self.sessions.begin() as session:
+            await self.bounds(session)
+            rows = await session.execute(
+                select(WorkflowRun.conversation_id, WorkflowRun.id)
+                .where(
+                    WorkflowRun.status == "running",
+                    WorkflowRun.stream.op("?")("pending_request"),
+                    WorkflowRun.lease_expires_at > now(),
+                )
+                .order_by(WorkflowRun.created_at)
+                .limit(4)
+            )
+            return [(cid, rid) for cid, rid in rows]
+
+    async def claim_cloud_run(self, cid: UUID, rid: UUID) -> tuple[WorkflowRun, dict] | None:
+        async with self.sessions.begin() as session:
+            await self.bounds(session)
+            run = await session.scalar(
+                select(WorkflowRun)
+                .join(Conversation, Conversation.id == WorkflowRun.conversation_id)
+                .where(
+                    WorkflowRun.id == rid,
+                    Conversation.id == cid,
+                    Conversation.expires_at > now(),
+                    WorkflowRun.status == "running",
+                    WorkflowRun.lease_expires_at > now(),
+                )
+                .with_for_update(of=WorkflowRun)
+            )
+            if run is None or "pending_request" not in (run.stream or {}):
+                return None
+            meta = dict(run.stream)
+            options = meta.pop("pending_request")
+            run.stream = meta
+            run.lease_expires_at = now() + timedelta(
+                seconds=self.settings.persistence_lease_seconds
+            )
+            message = await session.get(Message, run.input_message_id)
+            if message is None:
+                raise RuntimeError("Missing durable request")
+            return run, {**options, "query": message.content}
 
     @async_span("persistence.finish")
     async def finish(

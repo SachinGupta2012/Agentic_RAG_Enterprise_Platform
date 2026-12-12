@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.documents.answering import DocumentAnswerService
 from app.documents.dependencies import get_document_answer_service, get_document_store
-from app.documents.reranking import RerankerNotConfigured
+from app.documents.reranking import RerankerError, RerankerNotConfigured
 from app.documents.schemas import (
     DocumentAnswerRequest,
     DocumentAnswerResponse,
@@ -40,6 +40,8 @@ def search(
         return service.search(request)
     except RerankerNotConfigured as exc:
         raise HTTPException(503, "Document reranker is not configured.") from exc
+    except RerankerError:
+        raise HTTPException(503, "Document reranking is temporarily unavailable.") from None
     except RetrievalError as exc:
         raise HTTPException(503, "Document retrieval is unavailable.") from exc
 
@@ -59,6 +61,8 @@ def answer(
         ) from exc
     except (ProviderNotConfigured, RerankerNotConfigured) as exc:
         raise HTTPException(503, "Document answering is not configured.") from exc
+    except RerankerError:
+        raise HTTPException(503, "Document reranking is temporarily unavailable.") from None
     except ProviderError as exc:
         raise HTTPException(502, "Document answer generation failed.") from exc
     except RetrievalError as exc:

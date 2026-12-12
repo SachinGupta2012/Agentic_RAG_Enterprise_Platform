@@ -247,7 +247,7 @@ async def test_sse_real_workflow_replay_on_http(history: ConversationService) ->
         cid = (await client.post("/api/v1/conversations")).json()["id"]
         path = f"/api/v1/conversations/{cid}"
         body = {
-            "idempotency_key": "stream-smoke",
+            "idempotency_key": str(uuid4()),
             "request": {"query": "What is the administrator password?"},
         }
         result = await client.post(path + "/messages/stream", json=body)
@@ -270,6 +270,8 @@ async def test_sse_real_workflow_replay_on_http(history: ConversationService) ->
         assert replay.text.count("data: ") == 1
         duplicate = await client.post(path + "/messages/stream", json=body)
         assert duplicate.text == result.text
+        recovered = await client.get(path + f"/requests/{body['idempotency_key']}/events")
+        assert recovered.text == result.text
         assert len((await client.get(path + "/history")).json()["messages"]) == 2
         assert (await client.delete(path)).status_code == 204
 
@@ -430,6 +432,66 @@ async def test_concurrent_idempotency_and_interrupted_run(history: ConversationS
 
 
 @pytest.mark.integration
+async def test_disconnect_after_commit_replays_one_answer_at_capacity(history: ConversationService):
+    from uuid import UUID
+
+    from app.agents.config import OrchestrationSettings
+    from app.agents.graph import Orchestrator
+    from app.api.v1.streams import delivery
+
+    from .test_orchestration import Backend, Store
+
+    cid, key = UUID((await history.create())["id"]), uuid4()
+    turn = submission(str(key), "Portal login problem")
+    args = {"streaming": True, "context": False, "regenerate": None}
+    reserved = await history.reserve_run(cid, turn, **args)
+    first = delivery(history, cid, reserved.id, 0, reserved)
+    assert "run.accepted" in await anext(first)
+    with pytest.raises(HTTPException) as busy:
+        await history.reserve_run(cid, turn, allow_new=False, **args)
+    assert busy.value.detail["run_id"] == str(reserved.id)
+    with pytest.raises(HTTPException) as new_turn:
+        await history.reserve_run(cid, submission("another"), allow_new=False, **args)
+    assert new_turn.value.status_code == 429
+    backend = Backend()
+    graph = Orchestrator(OrchestrationSettings(_env_file=None, enabled=True))
+    answer, status = await graph.run(
+        turn.request, Store(), backend.service(), run_id=str(reserved.id)
+    )
+    assert answer.outcome == "answered"
+    await history.finish(cid, reserved.id, answer, status)
+    await first.aclose()
+    saved = await history.stream_for_request(cid, key)
+    replay = "".join([f async for f in delivery(history, cid, saved.id, 0, saved)])
+    assert "event: answer.delta" in replay and "event: run.completed" in replay
+    assert (await history.reserve_run(cid, turn, allow_new=False, **args)).id == reserved.id
+    assert len(await history.messages(cid, 0, 50)) == 2 and len(backend.calls) == 1
+    await history.purge(cid)
+    with pytest.raises(HTTPException) as deleted:
+        await history.stream_for_request(cid, key)
+    assert deleted.value.status_code == 404
+
+
+@pytest.mark.integration
+async def test_cloud_reservation_can_only_be_claimed_once(history: ConversationService):
+    from uuid import UUID
+
+    history.settings = history.settings.model_copy(update={"cloud_worker_name": "synthetic-worker"})
+    cid = UUID((await history.create())["id"])
+    rid, _, _ = await history.begin(cid, submission(), streaming=True)
+    assert (cid, rid) in await history.pending_cloud_runs()
+    claims = await asyncio.gather(
+        history.claim_cloud_run(cid, rid), history.claim_cloud_run(cid, rid)
+    )
+    assert sum(item is not None for item in claims) == 1
+    _, options = next(item for item in claims if item is not None)
+    assert options["query"] == submission().request.query
+    assert (cid, rid) not in await history.pending_cloud_runs()
+    await history.purge(cid)
+    assert await history.claim_cloud_run(cid, rid) is None
+
+
+@pytest.mark.integration
 async def test_retention_and_purge_during_work(history: ConversationService) -> None:
     from uuid import UUID
 
@@ -438,6 +500,9 @@ async def test_retention_and_purge_during_work(history: ConversationService) -> 
     await history.purge(identity)
     with pytest.raises(HTTPException):
         await history.finish(identity, run_id, result(run_id), 200)
+    with pytest.raises(HTTPException) as lost:
+        await history.stream_run(identity, run_id)
+    assert lost.value.status_code == 404
     expired = UUID((await history.create())["id"])
     async with history.sessions.begin() as session:
         await session.execute(

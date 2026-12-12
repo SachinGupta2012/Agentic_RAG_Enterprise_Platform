@@ -18,6 +18,7 @@ import { Answer, CopyButton } from "./Answer";
 import { answerText } from "./outcome";
 import {
   base,
+  apiFetch,
   request,
   reason,
   readFrames,
@@ -123,6 +124,9 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
   const [trace, setTrace] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  const turnStorage = "support.turn." + id;
+  const [recoveryKey, setRecoveryKey] = useState(() => sessionStorage.getItem(turnStorage));
+  const autoRecovered = useRef(false);
   const [stopping, setStopping] = useState(false);
   const [closedForCancellation, setClosedForCancellation] = useState(false);
   const timingsKey = ["history", id, "delivery-timings"];
@@ -151,6 +155,7 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
       if (remaining > 0) {
         handle = setTimeout(expire, Math.min(remaining, 2_147_000_000));
       } else {
+        sessionStorage.removeItem(turnStorage);
         cache.removeQueries({ queryKey: ["history", id] });
         void cache.invalidateQueries({ queryKey: ["conversations"] });
         navigate("/chat", { replace: true });
@@ -159,7 +164,13 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
     expire();
     return () => clearTimeout(handle);
   }, [metadata?.expires_at, id, cache, navigate]);
-  async function deliver(p: Pending | null, known = "", resume = false) {
+  useEffect(() => {
+    if (metadata && recoveryKey && !autoRecovered.current) {
+      autoRecovered.current = true;
+      void deliver(null, "", false, recoveryKey);
+    }
+  }, [metadata, recoveryKey]);
+  async function deliver(p: Pending | null, known = "", resume = false, lookup = "") {
     if (controller.current) return;
     follow.current = true;
     if (known)
@@ -189,12 +200,13 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
       firstText: number | undefined,
       completed = false;
     try {
-      const r = await fetch(
+      const r = await apiFetch(
         base +
           path +
-          (known ? "/runs/" + known + "/events" : "/messages/stream"),
+          (known ? "/runs/" + known + "/events" :
+            lookup ? "/requests/" + lookup + "/events" : "/messages/stream"),
         {
-          method: known ? "GET" : "POST",
+          method: known || lookup ? "GET" : "POST",
           signal: ac.signal,
           headers: {
             "Content-Type": "application/json",
@@ -202,7 +214,7 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
               ? { "Last-Event-ID": known + ":" + cursor.current }
               : {}),
           },
-          body: known
+          body: known || lookup
             ? undefined
             : JSON.stringify({
                 idempotency_key: p!.key,
@@ -212,6 +224,8 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
               }),
         },
       );
+      if (lookup && r.status === 404)
+        throw Error("This turn has not been saved yet. Retry delivery or resend the original question.");
       if (!r.ok || !r.body) throw Error(await reason(r));
       const run = r.headers.get("X-Run-ID") || known;
       performance.mark("support.stream.headers", {
@@ -357,6 +371,8 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
       setLive("");
       setRid("");
       setPending(null);
+      sessionStorage.removeItem(turnStorage);
+      setRecoveryKey(null);
       setErr("");
     } catch (x) {
       if (!ac.signal.aborted) {
@@ -383,7 +399,9 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
       void deliver(pending, rid, true);
       return;
     }
-    const p = { key: crypto.randomUUID(), query, context, regenerate };
+    const p = { key: (!regenerate && recoveryKey) || crypto.randomUUID(), query, context, regenerate };
+    autoRecovered.current = true;
+    sessionStorage.setItem(turnStorage, p.key);
     void deliver(p);
   }
   async function cancel() {
@@ -452,10 +470,10 @@ function Chat({ id, open }: { id: string; open: (s: Evidence[]) => void }) {
       {err && (
         <div className="delivery-error">
           <p role="alert">{err}</p>
-          {!busy && (rid || pending) && (
+          {!busy && (rid || pending || recoveryKey) && (
             <Button
               variant="outline"
-              onClick={() => deliver(pending, rid, true)}
+              onClick={() => deliver(pending, rid, true, pending ? "" : recoveryKey || "")}
             >
               Retry delivery
             </Button>

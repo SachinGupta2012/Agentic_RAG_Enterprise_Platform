@@ -179,7 +179,9 @@ Judge settings are offline-only and do not affect runtime generation.
 | --- | --- |
 | `OBSERVABILITY_ENABLED` | Turns on traces and metrics. Defaults to false. |
 | `OBSERVABILITY_EXPORT` | Defaults to `console`. Select `collector` for loopback OTLP/HTTP. |
-| `OBSERVABILITY_COLLECTOR_PORT` | Defaults to 4318. Match the Collector receiver port if changed. |
+| `OBSERVABILITY_COLLECTOR_PORT` | Loopback receiver port, default 4318. Used by both the backend and the Collector it starts. |
+| `OBSERVABILITY_COLLECTOR_AUTOSTART` | Defaults to true in collector mode. Use false for a separately managed receiver. |
+| `OBSERVABILITY_COLLECTOR_EXECUTABLE` | Optional executable path. By default the backend checks `monitoring/bin` and then PATH. |
 | `LANGFUSE_HOST`, `LANGFUSE_PROJECT_ID`, `LANGFUSE_SECRET_KEY` | Collector destination, project identifier and project secret for Langfuse OTLP ingestion. |
 | `GRAFANA_OTLP_ENDPOINT`, `GRAFANA_INSTANCE_ID`, `GRAFANA_API_TOKEN` | Collector destination, OTLP username and access policy token with metrics and traces write permissions. |
 

@@ -22,13 +22,22 @@ class Settings(BaseSettings):
 
     app_name: str = "Enterprise Support Intelligence Platform"
     app_env: str = "development"
+    api_allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "::1")
+    api_browser_origins: tuple[str, ...] = tuple(
+        f"http://{host}:{port}"
+        for host in ("localhost", "127.0.0.1", "[::1]")
+        for port in (5173, 4173, 8000)
+    )
     api_v1_prefix: str = "/api/v1"
     database_url: SecretStr = SecretStr("")
     database_direct_url: SecretStr = SecretStr("")
     persistence_enabled: bool = False
+    cloud_worker_name: str = ""
     observability_enabled: bool = False
     observability_export: Literal["console", "collector"] = "console"
     observability_collector_port: int = Field(default=4318, ge=1, le=65535)
+    observability_collector_autostart: bool = True
+    observability_collector_executable: str = ""
     stream_poll_seconds: float = Field(default=0.8, ge=0.2, le=10)
     stream_heartbeat_seconds: int = Field(default=12, ge=2, le=60)
     stream_max_clients: int = Field(default=12, ge=1, le=64)

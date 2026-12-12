@@ -543,7 +543,6 @@ class ResponseService:
     def respond(self, request: ResponseRequest, store: TicketStore) -> ResponseResult:
         started = time.perf_counter()
         provider = request.provider or self.settings.provider
-        self._check_provider(provider)
         query, redactions = redact_pii(request.query)
         parts = partition_request(query)
         # The direct ticket endpoint historically accepts underspecified support
@@ -570,6 +569,7 @@ class ResponseService:
                 result.query_pii_redactions = redactions.as_dict()
                 result.total_latency_ms = round((time.perf_counter() - started) * 1000, 2)
                 return result
+        self.check_availability(provider)
         retrieval_started = time.perf_counter()
         retrieved, payloads = ticket_evidence(
             store,

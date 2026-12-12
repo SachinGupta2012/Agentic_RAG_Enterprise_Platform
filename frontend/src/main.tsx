@@ -29,7 +29,7 @@ import { ChatRoute } from "./Chat";
 import { ConversationActions } from "./ConversationActions";
 import { SearchPage } from "./SearchPage";
 import { Modal, date, errorText } from "./shared";
-import { request, type Conversation, type Evidence } from "./api";
+import { hosted, signIn, request, type Conversation, type Evidence } from "./api";
 import { Button } from "./components/ui/button";
 import { Skeleton } from "./components/ui/skeleton";
 import "./style.css";
@@ -41,6 +41,31 @@ const queryClient = new QueryClient({
     mutations: { retry: false },
   },
 });
+function Workspace() {
+  const [signedIn, setSignedIn] = useState(!hosted);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (signedIn) return <App />;
+  return <main><form className="compose" onSubmit={async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const token = new FormData(event.currentTarget).get("token");
+    setBusy(true);
+    try {
+      await signIn(String(token || ""));
+      setSignedIn(true);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }}>
+    <h1>Sign in to Support Desk</h1>
+    <label>Owner access token <input type="password" name="token" autoComplete="current-password" required /></label>
+    <Button disabled={busy}>Sign in</Button>
+    {error && <p role="alert">{error}</p>}
+  </form></main>;
+}
 function App() {
   const [mobile, setMobile] = useState(false),
     [collapsed, setCollapsed] = useState(
@@ -262,7 +287,7 @@ function App() {
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={queryClient}>
     <BrowserRouter>
-      <App />
+      <Workspace />
     </BrowserRouter>
   </QueryClientProvider>,
 );

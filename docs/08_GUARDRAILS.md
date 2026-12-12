@@ -151,7 +151,14 @@ Knowledge output is created only after QA succeeds. A proposal:
 - Document answers accept only exact quotations from retrieved chunks; citations and displayed
   snippets are assembled by the server, and insufficient evidence returns a safe abstention.
 
-## Remaining work
+## Local single-user operation
 
-Before production, add authenticated tenant scope, durable audit storage with retention controls,
-privacy-reviewed telemetry, stronger PII controls, and an independently judged semantic benchmark.
+Run the API on loopback. The default Host allowlist covers localhost, IPv4 loopback and IPv6 loopback. Browser origins are limited to the local Vite, preview and API ports (5173, 4173 and 8000). For another local development port, configure `API_BROWSER_ORIGINS` as a JSON array of exact origins in the root `.env`. Keep `API_ALLOWED_HOSTS` restricted to the hosts you use. A local process under your account can access the API. Public or shared deployment requires a separate access-control review.
+
+The browser stores one opaque turn ID per pending conversation in tab session storage. It sends that ID as `idempotency_key`. After refresh it can recover the saved run using `GET /api/v1/conversations/{cid}/requests/{key}/events`, even if the original response headers were lost. If the original request never reached the database, resend the question. Regenerate creates a fresh turn ID.
+
+Neon owns run identity, ordered stream events and final answers. Final writes lock the conversation row and check its expiry and the run status. Purge removes dependent rows in the same transaction. Expiry cleanup runs at startup and periodically while the API is running. Valkey caches document reranking scores. A cache timeout falls back to ordinary reranking within the request budget.
+
+Groq cooldowns are tracked per API process. Known cooldowns stop generation requests before evidence search. Standalone searches remain available. Collector exports run in the background. Hosted services may retain opaque IDs and timing data after local deletion under their own retention policies.
+
+These checks cover local reliability and privacy. Independent semantic evaluation remains necessary for answer quality.

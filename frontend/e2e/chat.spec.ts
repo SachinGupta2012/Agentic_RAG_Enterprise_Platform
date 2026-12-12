@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
-test("recover delivery, inspect the saved citation, rate, reopen and purge", async ({
+for (const refresh of [false, true])
+test(`recover delivery by ${refresh ? "refresh before headers" : "retry"}, inspect the saved citation, rate, reopen and purge`, async ({
   page,
 }) => {
   const cid = "conversation",
@@ -32,6 +33,7 @@ test("recover delivery, inspect the saved citation, rate, reopen and purge", asy
     deleted = false,
     submits = 0,
     vote = null as null | { positive: boolean; comment: string };
+  let turnKey = "";
   const events = [
     "run.accepted",
     "workflow.completed",
@@ -71,17 +73,20 @@ test("recover delivery, inspect the saved citation, rate, reopen and purge", asy
       method = route.request().method();
     if (path.endsWith("/messages/stream")) {
       submits++;
+      turnKey = route.request().postDataJSON().idempotency_key;
+      if (refresh) return route.abort("failed");
       return route.fulfill({
         headers: { "content-type": "text/event-stream", "x-run-id": rid },
         body: events.slice(0, 2).join(""),
       });
     }
     if (path.endsWith("/events")) {
-      expect(route.request().headers()["last-event-id"]).toBe("run:2");
+      if (refresh) expect(path).toContain("/requests/" + turnKey + "/events");
+      else expect(route.request().headers()["last-event-id"]).toBe("run:2");
       committed = true;
       return route.fulfill({
         headers: { "content-type": "text/event-stream", "x-run-id": rid },
-        body: events.slice(2).join(""),
+        body: events.slice(refresh ? 0 : 2).join(""),
       });
     }
     if (path.endsWith("/feedback")) {
@@ -130,7 +135,11 @@ test("recover delivery, inspect the saved citation, rate, reopen and purge", asy
   await page.getByRole("button", { name: "Start a conversation" }).click();
   await page.getByLabel("Message", { exact: true }).fill(query);
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.getByRole("button", { name: "Retry delivery" }).click();
+  if (refresh) {
+    await expect(page.getByRole("alert")).toBeVisible();
+    expect(await page.evaluate(() => sessionStorage.getItem("support.turn.conversation"))).toBe(turnKey);
+    await page.reload();
+  } else await page.getByRole("button", { name: "Retry delivery" }).click();
   await expect(page.locator("article.user")).toHaveCount(1);
   await expect(page.locator("article.assistant footer")).toContainText(
     /First event .*First answer .*Delivery/,

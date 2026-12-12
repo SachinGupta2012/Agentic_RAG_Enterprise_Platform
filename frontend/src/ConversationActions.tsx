@@ -46,6 +46,7 @@ export function ConversationActions({
         });
       } else {
         await request(path, "DELETE");
+          sessionStorage.removeItem("support.turn." + conversation.id);
         if (active) navigate("/chat", { replace: true });
         cache.removeQueries({ queryKey: ["history", conversation.id] });
       }

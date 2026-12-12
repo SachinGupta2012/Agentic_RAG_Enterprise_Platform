@@ -53,8 +53,7 @@ def test_request_privacy_and_disabled_storage(traced):
     assert "PRIVATE" not in disabled.to_json() + unmatched.to_json()
 
 
-def test_stream_trace_follows_worker_and_replay(traced):
-    app, exporter = traced
+def synthetic_stream(app):
     cid, rid = uuid4(), uuid4()
     row = SimpleNamespace(
         id=rid, stream=new_stream(), status="running", finished_at=None, result=None
@@ -92,6 +91,12 @@ def test_stream_trace_follows_worker_and_replay(traced):
     app.dependency_overrides[get_ticket_store] = lambda: store
     app.dependency_overrides[get_response_service] = backend.service
     app.dependency_overrides[get_document_retriever] = object
+    return history, backend, store, row, cid, rid
+
+
+def test_stream_trace_follows_worker_and_replay(traced):
+    app, exporter = traced
+    history, backend, store, row, cid, rid = synthetic_stream(app)
     with TestClient(app) as client:
         app.state.conversations = history
         path = f"/api/v1/conversations/{cid}"

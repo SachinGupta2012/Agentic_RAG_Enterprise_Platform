@@ -1,0 +1,60 @@
+name: Deploy AWS Lambda
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: support-desk-staging
+  cancel-in-progress: false
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+  deploy:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate settings
+        run: |
+          test -n "$AWS_REGION"
+          [[ "$FRONTEND_ORIGIN" =~ ^https://[a-z0-9.-]+$ ]]
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: login
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Linux images and deploy their digests
+        env:
+          REGISTRY: ${{ steps.login.outputs.registry }}
+        run: |
+          set -euo pipefail
+          repo="$REGISTRY/support-desk-stage"
+          for target in api worker; do
+            docker buildx build -f deploy/Dockerfile --platform linux/amd64 \
+              --target "$target" --provenance=false --sbom=false --push \
+              -t "$repo:$GITHUB_SHA-$target" --metadata-file "$RUNNER_TEMP/$target.json" .
+          done
+          api=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/api.json")
+          worker=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/worker.json")
+          aws cloudformation deploy --stack-name support-desk-stage --template-file deploy/app.yml \
+            --parameter-overrides ApiImage="$repo@$api" WorkerImage="$repo@$worker" FrontendOrigin="$FRONTEND_ORIGIN" \
+            --no-fail-on-empty-changeset
+      - name: Verify health and anonymous access boundary
+        run: |
+          set -euo pipefail
+          url=$(aws cloudformation describe-stacks --stack-name support-desk-stage \
+            --query 'Stacks[0].Outputs[?OutputKey==`ApiUrl`].OutputValue' --output text)
+          curl -fsS --max-time 90 --retry 3 --retry-all-errors "${url}health" | jq -e '.status=="ok"'
+          status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "${url}api/v1/conversations")
+          test "$status" = 401
+          echo "Vercel public setting: VITE_API_ORIGIN=${url%/}" >> "$GITHUB_STEP_SUMMARY"

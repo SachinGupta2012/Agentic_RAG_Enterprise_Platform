@@ -8,10 +8,11 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.types import Receive, Scope, Send
 
 from app.agents.dependencies import GraphRunner, get_orchestrator, get_trusted_filters
 from app.agents.progress import batch_observer, clarify_reference, observer, retrieval_topic
@@ -135,34 +136,54 @@ async def delivery(
     offset: int,
     initial: WorkflowRun | None = None,
 ) -> AsyncIterator[str]:
-    global subscribers
-    subscribers += 1
     last = time.monotonic()
     first_event = first_answer = True
-    try:
-        while True:
+    while True:
+        try:
             run = initial if initial is not None else await history.stream_run(cid, rid)
-            initial = None
-            events = frames(rid, cid, run.stream or {}, run.status, run.result, run.finished_at)
-            for event in events[offset:]:
-                offset = event["sequence"]
-                yield f"id: {event['event_id']}\nevent: {event['type']}\ndata: {json.dumps(event)}\n\n"
-                if first_event:
-                    trace_event("stream.first_event_sent")
-                    first_event = False
-                if first_answer and event["type"] == "answer.delta":
-                    trace_event("stream.first_answer_sent")
-                    first_answer = False
-                last = time.monotonic()
-            if run.status != "running":
-                trace_event("stream.delivery_completed")
-                return
-            if time.monotonic() - last >= history.settings.stream_heartbeat_seconds:
-                yield f": heartbeat {rid}\n\n"
-                last = time.monotonic()
-            await asyncio.sleep(history.settings.stream_poll_seconds)
-    finally:
-        subscribers -= 1
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                return  # Purged while subscribed. No result remains to deliver.
+            raise
+        initial = None
+        events = frames(rid, cid, run.stream or {}, run.status, run.result, run.finished_at)
+        for event in events[offset:]:
+            offset = event["sequence"]
+            yield f"id: {event['event_id']}\nevent: {event['type']}\ndata: {json.dumps(event)}\n\n"
+            if first_event:
+                trace_event("stream.first_event_sent")
+                first_event = False
+            if first_answer and event["type"] == "answer.delta":
+                trace_event("stream.first_answer_sent")
+                first_answer = False
+            last = time.monotonic()
+        if run.status != "running":
+            trace_event("stream.delivery_completed")
+            return
+        if time.monotonic() - last >= history.settings.stream_heartbeat_seconds:
+            yield f": heartbeat {rid}\n\n"
+            last = time.monotonic()
+        await asyncio.sleep(history.settings.stream_poll_seconds)
+
+
+class LimitedStream(StreamingResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        global subscribers
+        # Admission and increment must happen together before the first await.
+        if subscribers >= self.limit:
+            await JSONResponse(
+                {"detail": "Stream subscriber limit reached."},
+                status_code=429,
+                headers={"Retry-After": "2"},
+            )(scope, receive, send)
+            return
+        subscribers += 1
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            subscribers -= 1
+
+    limit: int
 
 
 async def response(
@@ -181,11 +202,13 @@ async def response(
     fields(run_id=str(rid), stream_trace_id=(run.stream or {}).get("trace_id"), replay=replay)
     if offset > len(frames(rid, cid, run.stream or {}, run.status, run.result, run.finished_at)):
         raise HTTPException(409, "Cursor exceeds available history.")
-    return StreamingResponse(
+    stream = LimitedStream(
         delivery(history, cid, rid, offset, initial=run),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Run-ID": str(rid)},
     )
+    stream.limit = history.settings.stream_max_clients
+    return stream
 
 
 @router.get("/{cid}/runs/{rid}/events")
@@ -199,10 +222,18 @@ async def reconnect(
     return await response(history, cid, rid, last, replay=True)
 
 
+@router.get("/{cid}/requests/{key}/events")
+async def recover_request(cid: UUID, key: UUID, history: History) -> StreamingResponse:
+    run = await history.stream_for_request(cid, key)
+    trace_event("stream.reconnected")
+    return await response(history, cid, run.id, None, replay=True, initial=run)
+
+
 @router.post("/{cid}/messages/stream")
 async def submit(
     cid: UUID,
     submission: StreamSubmission,
+    request: Request,
     history: History,
     graph: Annotated[GraphRunner, Depends(get_orchestrator)],
     generation: Annotated[ResponseService, Depends(get_response_service)],
@@ -213,8 +244,6 @@ async def submit(
     if submission.request.provider not in (None, "groq") or generation.settings.provider != "groq":
         raise HTTPException(422, "Conversation generation requires Groq.")
     async with admission:
-        if len(workers) >= history.settings.stream_max_workers:
-            raise HTTPException(429, "Workflow capacity reached.", headers={"Retry-After": "2"})
         try:
             reserved = await history.reserve_run(
                 cid,
@@ -222,6 +251,7 @@ async def submit(
                 streaming=True,
                 context=submission.use_context,
                 regenerate=submission.regenerate,
+                allow_new=len(workers) < history.settings.stream_max_workers,
             )
         except HTTPException as exc:
             if exc.status_code != 409 or not isinstance(exc.detail, dict):
@@ -229,7 +259,11 @@ async def submit(
             return await response(history, cid, UUID(exc.detail["run_id"]), None, replay=True)
         rid = reserved.id
         replay = reserved.status == "completed"
-        if not replay:
+        dispatch = getattr(request.app.state, "dispatch_run", None)
+        if not replay and dispatch is not None:
+            # The scheduled worker also drains pending reservations if dispatch is interrupted.
+            await asyncio.to_thread(dispatch, cid, rid)
+        elif not replay:
 
             async def invoke() -> tuple[OrchestrationResult, int]:
                 return await graph.run(

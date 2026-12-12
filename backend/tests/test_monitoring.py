@@ -140,6 +140,70 @@ async def test_rejected_otlp_export_isolated_from_generation(monkeypatch):
     assert any(u.endswith("/v1/metrics") for u in attempted)
 
 
+@pytest.mark.parametrize("outage", ["stopped", "stalled"])
+def test_collector_outage_allows_committed_sse(monkeypatch, outage):
+    from contextlib import ExitStack
+
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    from .test_local_tracing import synthetic_stream
+
+    pytest.importorskip("opentelemetry.exporter.otlp.proto.http")
+    entered, release = threading.Event(), threading.Event()
+
+    class Stalled(BaseHTTPRequestHandler):
+        def do_POST(self):
+            entered.set()
+            release.wait(5)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with ExitStack() as stack:
+        if outage == "stalled":
+            sink = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Stalled))
+            thread = threading.Thread(target=sink.serve_forever, daemon=True)
+            thread.start()
+            stack.callback(sink.shutdown)
+            port = sink.server_port
+        else:
+            unused = stack.enter_context(socket.socket())
+            unused.bind(("127.0.0.1", 0))
+            port = unused.getsockname()[1]
+        monkeypatch.setenv("OBSERVABILITY_ENABLED", "true")
+        monkeypatch.setenv("OBSERVABILITY_EXPORT", "collector")
+        monkeypatch.setenv("OBSERVABILITY_COLLECTOR_PORT", str(port))
+        monkeypatch.setenv("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "1")
+        get_settings.cache_clear()
+        app = create_app()
+        history, backend, _, _, cid, _ = synthetic_stream(app)
+        with TestClient(app) as client:
+            app.state.conversations = history
+            try:
+                assert client.get("/health").status_code == 200
+                if outage == "stalled":
+                    assert entered.wait(2)
+                start = time.perf_counter()
+                reply = client.post(
+                    f"/api/v1/conversations/{cid}/messages/stream",
+                    json={
+                        "idempotency_key": "synthetic",
+                        "request": {"query": "Portal login problem"},
+                    },
+                )
+                elapsed = time.perf_counter() - start
+                assert reply.status_code == 200 and "event: answer.delta" in reply.text
+                assert history.finish.await_count == len(backend.calls) == 1
+                assert elapsed < 2
+                print(f"{outage} Collector, committed SSE received in {elapsed * 1000:.0f} ms")
+            finally:
+                release.set()
+
+
 @pytest.mark.integration
 async def test_real_collector_fanout(monkeypatch, tmp_path):
     executable = os.getenv("SUPPORT_TEST_COLLECTOR")
@@ -215,7 +279,11 @@ async def test_real_collector_fanout(monkeypatch, tmp_path):
                     with use_tracer(provider.get_tracer("app")):
                         result, status, _, _ = await run()
                         with span("persistence.finish"):
-                            fields(query="PRIVATE_SENTINEL")
+                            fields(
+                                query="PRIVATE_SENTINEL",
+                                authorization="PRIVATE_HEADER",
+                                answer="PRIVATE_ANSWER",
+                            )
                     assert status == 200
                 finally:
                     provider.shutdown()
@@ -233,7 +301,14 @@ async def test_real_collector_fanout(monkeypatch, tmp_path):
     for path, auth, body in received:
         assert all(
             x not in body
-            for x in (b"PRIVATE_SENTINEL", b"Clear the browser", b"Portal login", b"ticket-1")
+            for x in (
+                b"PRIVATE_SENTINEL",
+                b"PRIVATE_HEADER",
+                b"PRIVATE_ANSWER",
+                b"Clear the browser",
+                b"Portal login",
+                b"ticket-1",
+            )
         )
         if path.endswith("/metrics"):
             assert path == "/grafana/v1/metrics" and auth.startswith("Basic ")

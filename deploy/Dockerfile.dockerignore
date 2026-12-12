@@ -1,0 +1,9 @@
+**
+!backend/
+!backend/app/
+!backend/app/**
+**/__pycache__/
+!deploy/
+!deploy/runtime.py
+!pyproject.toml
+!uv.lock

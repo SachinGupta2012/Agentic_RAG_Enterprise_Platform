@@ -238,6 +238,24 @@ async def test_cooldown_skips_retrieval_and_preserves_policy_refusal():
     assert refused.outcome == "escalated" and refused.reason == "unsupported_request"
 
 
+def test_direct_answer_apis_short_circuit_known_cooldown():
+    from app.core.config import DocumentSettings
+    from app.documents.answering import DocumentAnswerService
+    from app.documents.schemas import DocumentAnswerRequest
+
+    backend, store, docs = Backend(), Store(), DocumentRetrieverStub()
+    backend.client.budget.cooldown(60)
+    service = backend.service()
+    doc_service = DocumentAnswerService(
+        docs, backend.config, service.clients, DocumentSettings(_env_file=None)
+    )
+    with pytest.raises(ProviderRateLimited):
+        service.respond(ResponseRequest(query="Help with the login problem"), store)
+    with pytest.raises(ProviderRateLimited):
+        doc_service.answer(DocumentAnswerRequest(query="How does the controller work?"))
+    assert not store.requests and not docs.requests and not backend.calls
+
+
 def test_preflight_is_non_consuming_and_respects_expiry():
     config = Backend().config.model_copy(update={"requests_per_minute": 1})
     time = [0.0]

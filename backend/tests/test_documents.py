@@ -432,6 +432,27 @@ def test_valkey_cache_normalizes_aiven_tls_and_shares_reranks() -> None:
     assert all("health" not in key and "secret" not in key for key in fake_redis.values)
 
 
+def test_valkey_timeout_falls_back_to_reranking_then_local_cache():
+    from unittest.mock import Mock
+
+    from redis.exceptions import TimeoutError as RedisTimeout
+
+    client = Mock()
+    client.get.side_effect = client.setex.side_effect = RedisTimeout()
+    cache = ValkeyRerankCache(
+        "redis://unused", key_prefix="test", socket_timeout_seconds=1, client=client
+    )
+    upstream = Mock(
+        return_value=httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 0.9}]})
+    )
+    reranker = JinaReranker(
+        document_settings(), transport=httpx.MockTransport(upstream), shared_cache=cache
+    )
+    for _ in range(2):
+        assert reranker.rerank("status", [candidate("a")], top_n=1)[0].score == 0.9
+    assert upstream.call_count == client.get.call_count == client.setex.call_count == 1
+
+
 class FakeRetriever:
     def __init__(self, ranked: list[RankedCandidate]) -> None:
         self.ranked = ranked
@@ -931,3 +952,23 @@ def test_document_api_routes_preserve_existing_application() -> None:
         assert client.get("/health").json() == {"status": "ok"}
     finally:
         app.dependency_overrides.clear()
+
+
+def test_jina_outage_returns_sanitized_unavailable_for_search_and_answer():
+    from unittest.mock import Mock
+
+    from app.documents.reranking import RerankerError
+
+    service = Mock()
+    service.search.side_effect = service.answer.side_effect = RerankerError(
+        "private provider detail"
+    )
+    app.dependency_overrides[get_document_answer_service] = lambda: service
+    try:
+        with TestClient(app) as client:
+            for route in ("search", "answer"):
+                response = client.post(f"/api/v1/documents/{route}", json={"query": "Job status"})
+                assert response.status_code == 503
+                assert response.json()["detail"] == "Document reranking is temporarily unavailable."
+    finally:
+        app.dependency_overrides.pop(get_document_answer_service)

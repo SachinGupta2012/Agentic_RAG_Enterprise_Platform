@@ -6,10 +6,49 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.exc import OperationalError
 
 from app.api.v1.streams import delivery, execute
 from app.services.stream_events import new_stream
+
+
+async def test_purged_stream_closes_without_delivering_an_answer():
+    cid, rid = uuid4(), uuid4()
+    db = SimpleNamespace(
+        stream_run=AsyncMock(side_effect=HTTPException(404)),
+        settings=SimpleNamespace(stream_poll_seconds=0, stream_heartbeat_seconds=10),
+    )
+    row = SimpleNamespace(stream=new_stream(), status="running", result=None, finished_at=None)
+    stream = delivery(db, cid, rid, 0, initial=row)
+    assert "run.accepted" in await anext(stream)
+    assert [f async for f in stream] == []
+
+
+async def test_concurrent_subscribers_cannot_take_the_same_slot(monkeypatch):
+    from app.api.v1 import streams
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def held():
+        entered.set()
+        await release.wait()
+        yield b"done"
+
+    monkeypatch.setattr(streams, "subscribers", 0)
+    first, second = streams.LimitedStream(held()), streams.LimitedStream(held())
+    first.limit = second.limit = 1
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    delivery_task = asyncio.create_task(first(scope, AsyncMock(), AsyncMock()))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        send = AsyncMock()
+        await second(scope, AsyncMock(), send)
+        assert send.await_args_list[0].args[0]["status"] == 429
+    finally:
+        release.set()
+        await delivery_task
+    assert streams.subscribers == 0
 
 
 @pytest.mark.asyncio

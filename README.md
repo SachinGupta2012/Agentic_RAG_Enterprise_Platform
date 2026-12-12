@@ -25,6 +25,7 @@ all 10 targeted generation/judging
 cases executed successfully. Q038, Q045, Q048 and Q052 remain known semantic limitations.
 The Phase 7 React workspace supports streaming conversations, evidence inspection and search.
 See [Frontend application](docs/14_FRONTEND_APPLICATION.md) for local startup and verification.
+For hosted staging, follow [Deploy to AWS Lambda and Vercel](docs/15_DEPLOYMENT_AND_CICD.md).
 
 ## Runtime flow
 

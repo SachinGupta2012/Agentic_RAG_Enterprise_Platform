@@ -10,6 +10,7 @@ venv/
 .uv/
 
 # Tooling caches
+monitoring/bin/
 .mypy_cache/
 .ruff_cache/
 .pytest_cache/

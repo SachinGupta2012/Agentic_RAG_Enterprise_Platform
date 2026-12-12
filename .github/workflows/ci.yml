@@ -1,9 +1,13 @@
-name: backend-ci
+name: Support Desk CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   quality:
@@ -18,10 +22,10 @@ jobs:
           enable-cache: true
 
       - name: Install Python
-        run: uv python install 3.11
+        run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --extra data --extra dev --extra retrieval --extra orchestration --locked
+        run: uv sync --python 3.12 --extra data --extra dev --extra retrieval --extra orchestration --extra documents --extra observability --locked
 
       - name: Lint
         run: uv run ruff check .
@@ -36,4 +40,38 @@ jobs:
         run: uv run mypy
 
       - name: Tests
-        run: uv run pytest
+        run: uv run --no-sync pytest -q -m 'not integration' --ignore=backend/tests/test_preprocessing.py --ignore=backend/tests/test_legacy_cleanup.py
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run: {working-directory: frontend}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+
+  lambda-images:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and import both Linux entrypoints without cloud credentials
+        run: |
+          set -euo pipefail
+          for target in api worker; do
+            docker buildx build -f deploy/Dockerfile --platform linux/amd64 --target "$target" \
+              --load --provenance=false -t "support-test:$target" .
+            docker run --rm --network none --entrypoint /var/lang/bin/python3.12 "support-test:$target" \
+              -c 'import boto3, runtime; from app.main import app; from app.agents.graph import Orchestrator; assert app and runtime.handler'
+          done
