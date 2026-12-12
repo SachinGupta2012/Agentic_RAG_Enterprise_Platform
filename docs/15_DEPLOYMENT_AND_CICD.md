@@ -62,6 +62,8 @@ For an existing deployment, apply migration `0003_guest_workspaces` before relea
 
 ## Operate and recover
 
+When the deployment role policy changes in `deploy/bootstrap.yml`, update the existing `support-desk-stage-bootstrap` stack first. Choose **Replace existing template**, upload the new bootstrap file, retain the current `Repository` parameter, and acknowledge named IAM resources. After `UPDATE_COMPLETE`, rerun the deployment. This applies to a deploy failure reporting `AccessDenied` for `cloudformation:GetTemplateSummary`.
+
 If the first creation of `support-desk-stage` fails, inspect its Events tab. Once the application stack reaches `ROLLBACK_COMPLETE`, delete that failed application stack and wait for deletion to finish. Keep `support-desk-stage-bootstrap`. Start a fresh deployment from the current `main` branch to pick up the correction.
 
 CloudWatch holds API and worker logs for seven days. The laptop's Collector is local-only. Hosted Langfuse/Grafana export for Lambda requires a separate cloud telemetry configuration. No cloud smoke test uses customer prompts automatically.
