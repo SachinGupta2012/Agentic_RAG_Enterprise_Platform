@@ -12,6 +12,8 @@ permissions:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.12"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -28,16 +30,16 @@ jobs:
         run: uv sync --python 3.12 --extra data --extra dev --extra retrieval --extra orchestration --extra documents --extra observability --locked
 
       - name: Lint
-        run: uv run ruff check .
+        run: uv run --no-sync ruff check .
 
       - name: Format check
-        run: uv run ruff format --check .
+        run: uv run --no-sync ruff format --check .
 
       - name: Notebook syntax
-        run: uv run python scripts/check_notebooks.py
+        run: uv run --no-sync python scripts/check_notebooks.py
 
       - name: Type check
-        run: uv run mypy
+        run: uv run --no-sync mypy
 
       - name: Tests
         run: uv run --no-sync pytest -q -m 'not integration' --ignore=backend/tests/test_preprocessing.py --ignore=backend/tests/test_legacy_cleanup.py
