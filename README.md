@@ -1,141 +1,69 @@
 # Enterprise Support Intelligence Platform
 
-An enterprise support RAG backend built with FastAPI, Qdrant, grounded LLM generation, and a
-bounded LangGraph orchestration layer.
+Support Desk is a retrieval-augmented generation (RAG) application for answering support questions from historical tickets and technical documentation. Ask a question in chat, open a citation to inspect the supporting passage, or search either collection directly. For example, you can ask how to check a Kubernetes Job’s status and logs, then compare the answer with the commands in the cited guide.
 
-## Current status
+[Open the hosted workspace](https://agentic-rag-enterprise-platform.vercel.app)
 
-Phases 0–4 are implemented. The current backend provides:
+## How it works
 
-- deterministic preprocessing and isolated retrieval/dev/evaluation splits;
-- dense, sparse, and hybrid retrieval through Qdrant;
-- evidence-grounded response generation with explicit citations;
-- bounded orchestration with Triage, Retrieval, Resolution, QA, and conditional Investigation;
-- mixed-request handling that answers supported parts and explicitly handles unsupported parts;
-- isolated multi-format document RAG for PDF, HTML, TXT, DOCX, and PPTX sources, with optional
-  shared Valkey rerank caching;
-- offline retrieval, grounding, and authoritative policy evaluation tools.
+1. **Prepare the sources.** The ticket pipeline preprocesses historical cases and separates retrieval data from evaluation data. The document pipeline parses PDF, DOCX, PPTX, TXT, and HTML files. It stores chunks with source, title, section, and position metadata so a citation can point back to the passage.
+2. **Retrieve evidence.** LangGraph routes the question to tickets, documents, or both. Each Qdrant collection combines 384-dimensional MiniLM-L6-v2 embeddings with BM25 keyword search. Ticket search merges results using Reciprocal Rank Fusion. Document search also diversifies candidates with Maximal Marginal Relevance and reranks them with Jina Reranker v2.
+3. **Generate and check the answer.** Groq produces a structured response. The workflow checks claims against cited evidence and checks coverage of the request. When evidence is missing or conflicting, it can make one recovery attempt. A response can answer the supported parts, identify a gap, or ask for clarification.
+4. **Deliver and reopen the conversation.** Server-Sent Events (SSE) report workflow progress. Validated answer text is delivered after PostgreSQL commits the result. Reconnecting to a saved turn replays its events. The hosted workspace keeps each browser’s history separate and supports feedback, deletion, and a default 90-day retention period.
 
-Phase 4 is provisionally closed. This is a development milestone, not a production-readiness claim.
-Hosted visitors can search tickets and documents in a private browser workspace. Phase 5 quality acceptance and Phase 6 durable
-PostgreSQL persistence are tracked in [the phase plan](docs/12_QUALITY_AND_PERSISTENCE_PLAN.md).
-Persistence is implemented, migrated and locally enabled on Neon, with four live persistence tests
-and a separate-process restart check passed. The Phase 4 closure checks passed 327 tests (6 skips);
-all 10 targeted generation/judging
-cases executed successfully. Q038, Q045, Q048 and Q052 remain known semantic limitations.
-The Phase 7 React workspace supports streaming conversations, evidence inspection and search.
-See [Frontend application](docs/14_FRONTEND_APPLICATION.md) for local startup and verification.
-For hosted staging, follow [Deploy to AWS Lambda and Vercel](docs/15_DEPLOYMENT_AND_CICD.md).
+## Technology
 
-## Runtime flow
-
-```text
-Client
-  -> FastAPI
-  -> Triage
-  -> deterministic ticket/document source routing
-  -> Retrieval (one or both Qdrant collections)
-  -> Resolution (configured LLM provider)
-  -> QA
-  -> Answer or terminal outcome
-```
-
-Investigation permits one bounded alternate-source or repair attempt when evidence is missing or
-conflicting.
-Knowledge proposals are created after the live graph and are never published automatically.
-
-## Quick start
-
-Requirements: Python 3.11 or 3.12, `uv`, and Qdrant credentials for retrieval-backed requests.
-
-```powershell
-Copy-Item .env.example .env
-uv sync --extra retrieval --extra orchestration --extra dev --locked
-uv run uvicorn app.main:app --reload --app-dir backend
-```
-
-The API documentation is available at `http://127.0.0.1:8000/docs`.
-
-## API endpoints
-
-| Endpoint | Purpose |
+| Layer | Implementation |
 | --- | --- |
-| `GET /health` | Process liveness |
-| `GET /api/v1/health` | Versioned API liveness |
-| `GET /api/v1/retrieval/health` | Qdrant collection readiness |
-| `POST /api/v1/retrieval/search` | Dense, sparse, or hybrid ticket retrieval |
-| `GET /api/v1/responses/providers` | Enabled and configured generation providers |
-| `POST /api/v1/responses/generate` | Standalone grounded response generation |
-| `POST /api/v1/orchestration/respond` | Bounded Phase 4 response orchestration |
-| `GET /api/v1/documents/health` | Separate document collection readiness |
-| `POST /api/v1/documents/search` | Hybrid, diversified, reranked document search |
-| `POST /api/v1/documents/answer` | Grounded document answer with inline citations |
+| Frontend | React, TypeScript, Vite, Tailwind CSS, TanStack Query, and React Router |
+| API and orchestration | Python, FastAPI, Pydantic, LangGraph, and Groq |
+| Retrieval and storage | Qdrant for tickets and documents, optional Valkey for rerank caching, and PostgreSQL on Neon for conversations, citations, workflow runs, and feedback |
+| Observability | OpenTelemetry traces for retrieval, generation, QA, storage, and streaming. The local Collector can export to Langfuse and Grafana Cloud. |
+| Deployment and CI | Vercel frontend, AWS Lambda streaming API and private worker, GitHub Actions, and CloudFormation |
+| Testing | pytest for backend and persistence behavior, Vitest for frontend logic, and Playwright for browser workflows |
 
-## Documentation
+## Run locally
 
-1. [System overview](docs/01_SYSTEM_OVERVIEW.md)
-2. [Ingestion engine](docs/02_INGESTION_ENGINE.md)
-3. [Node intelligence](docs/03_NODE_INTELLIGENCE.md)
-4. [Tracing and observability](docs/04_TRACING_AND_OBSERVABILITY.md)
-5. [Environment variables](docs/05_ENVIRONMENT_VARIABLES.md)
-6. [Known gotchas](docs/06_KNOWN_GOTCHAS.md)
-7. [FlashRank reranking](docs/07_FLASHRANK_RERANKING.md)
-8. [Guardrails](docs/08_GUARDRAILS.md)
-9. [LLM gateway](docs/09_LLM_GATEWAY.md)
-10. [Evaluations](docs/10_EVALS.md)
-11. [Evaluation pipeline](docs/11_EVALS_PIPELINE.md)
-12. [Quality acceptance and persistence plan](docs/12_QUALITY_AND_PERSISTENCE_PLAN.md)
-13. [Durable persistence](docs/13_DURABLE_PERSISTENCE.md)
-
-## Common commands
+Use Python 3.11 or 3.12, `uv`, and Node.js 22 with npm. Run the following from the repository root in PowerShell.
 
 ```powershell
-# Quality gates
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy
-uv run pytest -q
-
-# Preprocessing: always dry-run first
-uv run --extra data --extra retrieval python processor.py `
-  --input data/raw/tickets.csv `
-  --dry-run
-
-# Validate an existing split without ingestion
-uv run --extra data --extra retrieval python scripts/validate_splits.py `
-  --processed-dir data/preprocessing_runs/<run-name>
-
-# Parse and chunk local documents without contacting Qdrant
-uv run --extra documents --extra retrieval python scripts/ingest_documents.py --dry-run
-
-# Prepare the offline 75-query document semantic-evaluation draft
-uv run --extra documents --extra retrieval python scripts/evaluate_documents.py prepare
+uv sync --locked --extra retrieval --extra documents --extra orchestration --extra dev
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Ingestion and live Qdrant access are never implied by setup or tests. Run them only through the
-explicit scripts and flags documented in the ingestion and evaluation guides.
+The full chat workspace uses the following settings in the root `.env`.
 
-## Repository map
+| Setting | Value for local chat |
+| --- | --- |
+| `PERSISTENCE_ENABLED` and `ORCHESTRATION_ENABLED` | Set both to `true`. |
+| `DATABASE_URL` and `DATABASE_DIRECT_URL` | Use the pooled Neon connection for the API and the direct connection for migrations. Select your development schema with `DATABASE_SCHEMA`. |
+| `QDRANT_URL` and `QDRANT_API_KEY` | Use a cluster with populated ticket and document collections. The defaults are `support_tickets_v1` and `support_documents_v2`. |
+| `GROQ_API_KEY` and `JINA_API_KEY` | Supply the backend keys for generation and document reranking. |
 
-```text
-backend/app/agents/          LangGraph orchestration
-backend/app/api/v1/          FastAPI routes
-backend/app/evaluation/      Offline evaluation library
-backend/app/documents/       Multi-format parsing, chunking, retrieval, reranking, answering
-backend/app/generation/      Grounded response generation
-backend/app/preprocessing/   Importable preprocessing implementation
-backend/app/providers/       LLM HTTP adapters
-backend/app/retrieval/       Qdrant retrieval and ingestion support
-backend/tests/               Unit and opt-in integration tests
-data/                        Git-ignored local datasets and evaluation artifacts
-docs/                        Ordered developer documentation
-notebooks/                   Thin notebook interface to preprocessing
-scripts/                     Explicit operational and evaluation commands
+If you are starting with empty collections, follow the ingestion guide to prepare and index your sources. It includes dry-run commands for previewing the records. [Ingestion guide](docs/02_INGESTION_ENGINE.md) · [Environment reference](docs/05_ENVIRONMENT_VARIABLES.md)
+
+**Terminal 1 — migrate the development database and start the API**
+
+```powershell
+uv run --no-sync alembic upgrade head
+uv run --no-sync python scripts/serve.py
 ```
 
-## Safety boundary
+**Terminal 2 — start the frontend from the repository root**
 
-Never ingest or use the held-out evaluation split for retrieval, tuning, or prompt construction.
-Keep credentials in `.env`, never commit it, and do not enable external tracing without an explicit
-privacy review. The application does not perform autonomous account changes or automatic knowledge
-publication.
+```powershell
+cd frontend
+npm.cmd ci
+npm.cmd run dev
+```
+
+Open the URL printed by Vite, usually `http://localhost:5173`. Vite forwards local API requests to port 8000. You can also explore the endpoints through [local API docs](http://127.0.0.1:8000/docs).
+
+## Project guides
+
+| To understand or change | Start here |
+| --- | --- |
+| Graph routing, recovery, and answer safeguards | [Orchestration](docs/03_NODE_INTELLIGENCE.md) · [Guardrails](docs/08_GUARDRAILS.md) |
+| Retrieval quality, metrics, and benchmark scope | [Evaluations](docs/10_EVALS.md) · [Evaluation pipeline](docs/11_EVALS_PIPELINE.md) |
+| Chat, evidence inspection, and saved history | [Frontend](docs/14_FRONTEND_APPLICATION.md) · [Persistence](docs/13_DURABLE_PERSISTENCE.md) |
+| Tracing, monitoring, and hosted deployment | [Observability](docs/04_TRACING_AND_OBSERVABILITY.md) · [Deployment and CI/CD](docs/15_DEPLOYMENT_AND_CICD.md) |
